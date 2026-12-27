@@ -12,7 +12,7 @@ import {
 import { tmpdir } from 'node:os'
 import { delimiter, join, resolve } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
-import { test } from 'node:test'
+import { describe, test } from 'node:test'
 import type { TestContext } from 'node:test'
 import { setTimeout as sleep } from 'node:timers/promises'
 
@@ -113,15 +113,17 @@ async function ask(t: TestContext, url: string) {
   return { told: read('told'), shown: read('shown') }
 }
 
-test('a job that T3 Code asked for says why it did not start', async (t) => {
-  const { told, shown } = await ask(t, 'https://example.com/me/app.git')
-  assert.match(shown, /Start a job on lab-1/)
-  assert.match(told, /Altrove: Unsaved work/)
-  assert.match(shown, /Could not start the job/)
-})
+describe('ask', { concurrency: true }, () => {
+  test('a job that T3 Code asked for says why it did not start', async (t) => {
+    const { told, shown } = await ask(t, 'https://example.com/me/app.git')
+    assert.match(shown, /Start a job on lab-1/)
+    assert.match(told, /Altrove: Unsaved work/)
+    assert.match(shown, /Could not start the job/)
+  })
 
-test('a station that asks for a project that is not here shows nothing', async (t) => {
-  const { told, shown } = await ask(t, 'https://example.com/other/app.git')
-  assert.match(told, /No local T3 Code project/)
-  assert.equal(shown, '')
+  test('a station that asks for a project that is not here shows nothing', async (t) => {
+    const { told, shown } = await ask(t, 'https://example.com/other/app.git')
+    assert.match(told, /No local T3 Code project/)
+    assert.equal(shown, '')
+  })
 })

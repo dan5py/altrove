@@ -28,12 +28,12 @@ Commands then use your edits at once. The background sync and the nodes get them
 
 ## Check a change
 
-| Command      | What it does                                                |
-| ------------ | ----------------------------------------------------------- |
-| `pnpm fix`   | Formats the code and fixes what it can. Prints what is left |
-| `pnpm types` | Checks the types                                            |
-| `pnpm test`  | Runs the tests, in about a minute. They use no real station |
-| `npm pack`   | Builds the JavaScript in `dist` and makes the package       |
+| Command      | What it does                                                     |
+| ------------ | ---------------------------------------------------------------- |
+| `pnpm fix`   | Formats the code and fixes what it can. Prints what is left      |
+| `pnpm types` | Checks the types                                                 |
+| `pnpm test`  | Runs the tests, in about half a minute. They use no real station |
+| `npm pack`   | Builds the JavaScript in `dist` and makes the package            |
 
 `test/install.sh altrove-0.0.0-development.tgz` installs that package with npm, pnpm, Yarn 1 and Bun, in temporary folders.
 
@@ -45,7 +45,9 @@ If you change `node`, or how a job starts, syncs or ends, also run the test on a
 node test/machine/run.ts ubuntu-24.04
 ```
 
-It needs QEMU, Docker and about 20 GB of disk, and takes 10 to 20 minutes. GitHub runs it for every pull request, on each supported distribution.
+It needs QEMU, Docker and about 20 GB of disk, and takes 6 to 10 minutes. To reuse `station-base` across local runs and cut that to about 4 minutes, save it once with `EXPORT_BASE=/tmp/station-base.tar.zst` and pass `BASE_IMAGE=/tmp/station-base.tar.zst` on later runs. Pass `node`, `jobs` or `multi` as a second argument to run only one part, in about 2 minutes with `BASE_IMAGE`.
+
+On pull requests that touch code, GitHub runs the three parts in parallel on Ubuntu 26.04 with a cached `station-base`, and on all three distributions when `node`, the machine test or the workflow changes (building `station-base` from scratch when `node/image` or `node/install` changes). Pushes to `main` and the nightly run test all three distributions.
 
 ## Where things are
 

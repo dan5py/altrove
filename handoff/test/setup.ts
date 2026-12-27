@@ -1,5 +1,13 @@
 import { execFileSync } from 'node:child_process'
-import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import {
+  cpSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import type { TestContext } from 'node:test'
@@ -14,6 +22,8 @@ process.env.GIT_CONFIG_SYSTEM = '/dev/null'
 process.env.XDG_CONFIG_HOME = '/dev/null'
 process.env.ALTROVE_STATE = realpathSync(mkdtempSync(join(tmpdir(), 'altrove-state-')))
 process.on('exit', () => rmSync(process.env.ALTROVE_STATE!, { recursive: true, force: true }))
+
+let template: string | undefined
 
 export function run(repo: string, ...args: string[]) {
   return execFileSync('git', ['-C', repo, ...args], {
@@ -52,9 +62,20 @@ export interface World {
   macRepo: string
 }
 
-export function world(t: TestContext): World {
-  const root = realpathSync(mkdtempSync(join(tmpdir(), 'altrove-test-')))
-  t.after(() => rmSync(root, { recursive: true, force: true }))
+const PATH_FILES = [
+  'mac/.git',
+  'mac-repo/.git/worktrees/mac/gitdir',
+  'mac-repo/.git/config',
+  'station/.git/config',
+  'origin.git/config',
+]
+
+/** Builds the empty world once per worker so each test copies files instead of running Git 15 times. */
+function templateWorld(): string {
+  if (template) return template
+
+  const root = realpathSync(mkdtempSync(join(tmpdir(), 'altrove-template-')))
+  process.on('exit', () => rmSync(root, { recursive: true, force: true }))
 
   const seed = join(root, 'seed')
   run(root, 'init', '-q', '-b', 'main', seed)
@@ -81,11 +102,39 @@ export function world(t: TestContext): World {
   identity(station, 'agent')
   run(station, 'switch', '-qc', 'work')
 
+  const mac = join(root, 'mac')
+  adopt({ name: 'one', mac, folder: station }, macRepo, 'work', run(station, 'rev-parse', 'HEAD'))
+  rmSync(seed, { recursive: true, force: true })
+
+  template = root
+
+  return root
+}
+
+export function world(t: TestContext): World {
+  const base = templateWorld()
+  const root = realpathSync(mkdtempSync(join(tmpdir(), 'altrove-test-')))
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+
+  cpSync(base, root, { recursive: true })
+
+  for (const file of PATH_FILES) {
+    const path = join(root, file)
+    writeFileSync(path, readFileSync(path, 'utf8').replaceAll(base, root))
+  }
+
+  const mac = join(root, 'mac')
+  const station = join(root, 'station')
+
+  // Copying changes file inodes; refreshing keeps plumbing such as `sparse-checkout` from seeing stale entries.
+  run(mac, 'update-index', '-q', '--refresh')
+  run(station, 'update-index', '-q', '--refresh')
+
   const here: World = {
-    mac: join(root, 'mac'),
+    mac,
     station,
-    macRepo,
-    origin,
+    macRepo: join(root, 'mac-repo'),
+    origin: join(root, 'origin.git'),
     busy: () => false,
     pair: undefined as never,
   }
@@ -95,8 +144,6 @@ export function world(t: TestContext): World {
     station: localStation(station, whyBusy),
     repos: [{ name: 'one', mac: here.mac, folder: station }],
   }
-
-  adopt(here.pair.repos[0], macRepo, 'work', run(station, 'rev-parse', 'HEAD'))
 
   return here
 }

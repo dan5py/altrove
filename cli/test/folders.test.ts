@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict'
+import { spawnSync } from 'node:child_process'
 import { mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { join, resolve } from 'node:path'
 import { after, test } from 'node:test'
 
 import { revisionOf } from '../revision.ts'
@@ -71,4 +72,54 @@ test('a revision changes with content, names and permissions, not with what is e
   assert.notEqual(write('gate', 'two'), first)
   assert.notEqual(write('gate', 'one', 0o755), first)
   assert.equal(write('gate', 'one'), first)
+})
+
+test('commands work from a folder that was removed, and folder ones report no job', (t) => {
+  const box = mkdtempSync(join(tmpdir(), 'altrove-gone-'))
+  t.after(() => rmSync(box, { recursive: true, force: true }))
+
+  writeFileSync(join(box, 'config.json'), JSON.stringify({ nodes: { one: { ssh: 'gate' } } }))
+
+  writeFileSync(
+    join(box, 'ssh'),
+    `#!/bin/sh
+    [ "$*" = 'gate status' ] && echo '{"stations":[],"images":[]}'`,
+    { mode: 0o700 }
+  )
+
+  const cli = resolve(import.meta.dirname, '../main.ts')
+
+  const fromGone = (...args: string[]) => {
+    const gone = join(box, `gone-${args[0]}`)
+    mkdirSync(gone)
+
+    const result = spawnSync(
+      '/bin/sh',
+      [
+        '-c',
+        'cd "$1" && "$2" -e "fs.rmdirSync(process.argv[1])" "$1" && shift && exec "$@"',
+        '_',
+        gone,
+        process.execPath,
+        cli,
+        ...args,
+        '--json',
+      ],
+      {
+        env: { HOME: box, PATH: box, ALTROVE_CONFIG: join(box, 'config.json') },
+        encoding: 'utf8',
+        timeout: 10_000,
+      }
+    )
+
+    return { status: result.status, answer: JSON.parse(result.stdout) }
+  }
+
+  const listed = fromGone('list')
+  assert.equal(listed.status, 0)
+  assert.deepEqual(listed.answer.stations, [])
+
+  const ended = fromGone('done')
+  assert.equal(ended.status, 1)
+  assert.equal(ended.answer.code, 'NO_JOB')
 })

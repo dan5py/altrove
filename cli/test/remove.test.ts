@@ -1,10 +1,11 @@
 import assert from 'node:assert/strict'
-import { spawnSync } from 'node:child_process'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join, resolve } from 'node:path'
-import { test } from 'node:test'
+import { join } from 'node:path'
+import { describe, test } from 'node:test'
 import type { TestContext } from 'node:test'
+
+import { runCli } from './run-cli.ts'
 
 const free = {
   name: 'lab-2',
@@ -29,7 +30,7 @@ const ALIASES = 'Host lab-1\n  Port 1\nHost lab-2\n  Port 2\nHost lab-20\n  Port
 const KNOWN_HOSTS = 'station-lab-1 a\nstation-lab-2 b\nstation-lab-20 c\n'
 
 /** Runs `altrove remove lab-2` against a node that writes down the order to remove it. */
-function remove(t: TestContext, args: string[], station = free, jobs: unknown[] = []) {
+async function remove(t: TestContext, args: string[], station = free, jobs: unknown[] = []) {
   const home = mkdtempSync(join(tmpdir(), 'altrove-remove-'))
   t.after(() => rmSync(home, { recursive: true, force: true }))
 
@@ -54,13 +55,9 @@ function remove(t: TestContext, args: string[], station = free, jobs: unknown[] 
     0o700
   )
 
-  const cli = resolve(import.meta.dirname, '../main.ts')
-
-  const { status, stdout } = spawnSync(process.execPath, [cli, 'remove', ...args, '--json'], {
+  const { status, stdout } = await runCli(['remove', ...args, '--json'], {
     cwd: home,
     env: { HOME: home, PATH: home, ALTROVE_CONFIG: join(home, 'config.json') },
-    encoding: 'utf8',
-    timeout: 10_000,
   })
 
   return {
@@ -74,15 +71,6 @@ function remove(t: TestContext, args: string[], station = free, jobs: unknown[] 
 
 const confirmed = ['lab-2', '--confirm', 'lab-2']
 
-test('remove takes away the station and only its own SSH alias', (t) => {
-  const { status, stdout, isRemoved, aliases, knownHosts } = remove(t, confirmed)
-
-  assert.equal(status, 0, stdout)
-  assert.ok(isRemoved)
-  assert.equal(aliases, 'Host lab-1\n  Port 1\nHost lab-20\n  Port 3\n')
-  assert.equal(knownHosts, 'station-lab-1 a\nstation-lab-20 c\n')
-})
-
 const refusals = [
   { why: 'without a confirmation', code: 'NOT_CONFIRMED', args: ['lab-2'] },
   { why: 'with another name', code: 'NOT_CONFIRMED', args: ['lab-2', '--confirm', 'lab-1'] },
@@ -95,13 +83,24 @@ const refusals = [
   },
 ]
 
-for (const { why, code, args, station, jobs } of refusals) {
-  test(`remove does nothing ${why}`, (t) => {
-    const { status, stdout, isRemoved, aliases } = remove(t, args, station, jobs)
+describe('remove', { concurrency: true }, () => {
+  test('remove takes away the station and only its own SSH alias', async (t) => {
+    const { status, stdout, isRemoved, aliases, knownHosts } = await remove(t, confirmed)
 
-    assert.equal(status, 1)
-    assert.match(stdout, new RegExp(code))
-    assert.equal(isRemoved, false)
-    assert.equal(aliases, ALIASES)
+    assert.equal(status, 0, stdout)
+    assert.ok(isRemoved)
+    assert.equal(aliases, 'Host lab-1\n  Port 1\nHost lab-20\n  Port 3\n')
+    assert.equal(knownHosts, 'station-lab-1 a\nstation-lab-20 c\n')
   })
-}
+
+  for (const { why, code, args, station, jobs } of refusals) {
+    test(`remove does nothing ${why}`, async (t) => {
+      const { status, stdout, isRemoved, aliases } = await remove(t, args, station, jobs)
+
+      assert.equal(status, 1)
+      assert.match(stdout, new RegExp(code))
+      assert.equal(isRemoved, false)
+      assert.equal(aliases, ALIASES)
+    })
+  }
+})

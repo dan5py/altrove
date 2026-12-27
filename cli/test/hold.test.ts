@@ -1,10 +1,11 @@
 import assert from 'node:assert/strict'
-import { spawnSync } from 'node:child_process'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join, resolve } from 'node:path'
-import { test } from 'node:test'
+import { join } from 'node:path'
+import { describe, test } from 'node:test'
 import type { TestContext } from 'node:test'
+
+import { runCli } from './run-cli.ts'
 
 const free = {
   name: 'lab-1',
@@ -37,7 +38,7 @@ interface Setting {
 }
 
 /** Runs `altrove` against a node with one station. Gives the orders that the node got. */
-function altrove(t: TestContext, args: string[], { station, jobs = [], answer }: Setting) {
+async function altrove(t: TestContext, args: string[], { station, jobs = [], answer }: Setting) {
   const home = mkdtempSync(join(tmpdir(), 'altrove-hold-'))
   t.after(() => rmSync(home, { recursive: true, force: true }))
 
@@ -57,13 +58,9 @@ function altrove(t: TestContext, args: string[], { station, jobs = [], answer }:
     { mode: 0o700 }
   )
 
-  const cli = resolve(import.meta.dirname, '../main.ts')
-
-  const { status, stdout } = spawnSync(process.execPath, [cli, ...args, '--json'], {
+  const { status, stdout } = await runCli([...args, '--json'], {
     cwd: home,
     env: { HOME: home, PATH: home, ALTROVE_CONFIG: join(home, 'config.json') },
-    encoding: 'utf8',
-    timeout: 10_000,
   })
 
   const orders = join(home, 'orders')
@@ -75,40 +72,42 @@ function altrove(t: TestContext, args: string[], { station, jobs = [], answer }:
   }
 }
 
-test('hold asks the node, so that every computer sees it', (t) => {
-  const { status, orders } = altrove(t, ['hold', 'lab-1'], { station: free })
-  assert.equal(status, 0)
-  assert.deepEqual(orders, ['hold lab-1'])
-})
+describe('hold', { concurrency: true }, () => {
+  test('hold asks the node, so that every computer sees it', async (t) => {
+    const { status, orders } = await altrove(t, ['hold', 'lab-1'], { station: free })
+    assert.equal(status, 0)
+    assert.deepEqual(orders, ['hold lab-1'])
+  })
 
-test('a station with a job cannot be put on hold', (t) => {
-  const station = ofAnotherComputer
-  const { answer, orders } = altrove(t, ['hold', 'lab-1'], { station, jobs: [job] })
-  assert.equal(answer.code, 'HAS_JOB')
-  assert.deepEqual(orders, [])
-})
+  test('a station with a job cannot be put on hold', async (t) => {
+    const station = ofAnotherComputer
+    const { answer, orders } = await altrove(t, ['hold', 'lab-1'], { station, jobs: [job] })
+    assert.equal(answer.code, 'HAS_JOB')
+    assert.deepEqual(orders, [])
+  })
 
-test('list shows a station on hold', (t) => {
-  const { answer } = altrove(t, ['list'], { station: held })
-  assert.equal(answer.stations[0].state, 'held')
-})
+  test('list shows a station on hold', async (t) => {
+    const { answer } = await altrove(t, ['list'], { station: held })
+    assert.equal(answer.stations[0].state, 'held')
+  })
 
-test('done has the node check and empty a station on hold', (t) => {
-  const { status, answer, orders } = altrove(t, ['done', 'lab-1'], { station: held })
-  assert.equal(status, 0)
-  assert.equal(answer.state, 'free')
-  assert.deepEqual(orders, ['reset lab-1 - later'])
-})
+  test('done has the node check and empty a station on hold', async (t) => {
+    const { status, answer, orders } = await altrove(t, ['done', 'lab-1'], { station: held })
+    assert.equal(status, 0)
+    assert.equal(answer.state, 'free')
+    assert.deepEqual(orders, ['reset lab-1 - later'])
+  })
 
-test('done says why the node keeps a station on hold', (t) => {
-  const refusal = '{"error":"Unsaved work on lab-1"}'
-  const { answer } = altrove(t, ['done', 'lab-1'], { station: held, answer: refusal })
-  assert.equal(answer.code, 'WORK_ON_STATION')
-  assert.equal(answer.message, 'Unsaved work on lab-1')
-})
+  test('done says why the node keeps a station on hold', async (t) => {
+    const refusal = '{"error":"Unsaved work on lab-1"}'
+    const { answer } = await altrove(t, ['done', 'lab-1'], { station: held, answer: refusal })
+    assert.equal(answer.code, 'WORK_ON_STATION')
+    assert.equal(answer.message, 'Unsaved work on lab-1')
+  })
 
-test('done leaves alone the job of another computer', (t) => {
-  const { answer, orders } = altrove(t, ['done', 'lab-1'], { station: ofAnotherComputer })
-  assert.equal(answer.code, 'NO_JOB')
-  assert.deepEqual(orders, [])
+  test('done leaves alone the job of another computer', async (t) => {
+    const { answer, orders } = await altrove(t, ['done', 'lab-1'], { station: ofAnotherComputer })
+    assert.equal(answer.code, 'NO_JOB')
+    assert.deepEqual(orders, [])
+  })
 })

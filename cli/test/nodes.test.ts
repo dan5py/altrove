@@ -1,10 +1,11 @@
 import assert from 'node:assert/strict'
-import { spawnSync } from 'node:child_process'
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join, resolve } from 'node:path'
-import { test } from 'node:test'
+import { join } from 'node:path'
+import { describe, test } from 'node:test'
 import type { TestContext } from 'node:test'
+
+import { runCli } from './run-cli.ts'
 
 const station = {
   name: 'lab-1',
@@ -39,7 +40,11 @@ interface World {
   otherAlias?: string
 }
 
-function run(t: TestContext, args: string[], { answer, jobs = [], otherAlias = '' }: World = {}) {
+async function run(
+  t: TestContext,
+  args: string[],
+  { answer, jobs = [], otherAlias = '' }: World = {}
+) {
   const home = mkdtempSync(join(tmpdir(), 'altrove-nodes-'))
   t.after(() => rmSync(home, { recursive: true, force: true }))
 
@@ -66,13 +71,9 @@ function run(t: TestContext, args: string[], { answer, jobs = [], otherAlias = '
     0o700
   )
 
-  const cli = resolve(import.meta.dirname, '../main.ts')
-
-  const { status, stdout } = spawnSync(process.execPath, [cli, ...args, '--json'], {
+  const { status, stdout } = await runCli([...args, '--json'], {
     cwd: home,
     env: { HOME: home, PATH: home, ALTROVE_CONFIG: join(home, 'config.json') },
-    encoding: 'utf8',
-    timeout: 10_000,
   })
 
   const read = (file: string) => readFileSync(join(home, file), 'utf8')
@@ -91,96 +92,111 @@ const busy = { stations: [station], images: [] }
 const REMOVE = ['node', 'remove', 'one']
 const both = { one: { ssh: 'altrove-one' }, two: { ssh: 'altrove-two' } }
 
-test('a node without stations is forgotten, and nothing else is', (t) => {
-  const { status, config, aliases } = run(t, REMOVE, { answer: empty })
+describe('nodes', { concurrency: true }, () => {
+  test('a node without stations is forgotten, and nothing else is', async (t) => {
+    const { status, config, aliases } = await run(t, REMOVE, { answer: empty })
 
-  assert.equal(status, 0)
-  assert.deepEqual(config, { nodes: { two: both.two }, mine: 'kept' })
-  assert.equal(aliases.trim(), ALIASES.slice(2).join('').trim())
-})
-
-test('a node with stations stays', (t) => {
-  const { answer, config, aliases } = run(t, REMOVE, { answer: busy })
-
-  assert.equal(answer.code, 'HAS_STATIONS')
-  assert.deepEqual(config.nodes, both)
-  assert.equal(aliases, ALIASES.join(''))
-})
-
-test('a node that does not answer is forgotten only with a confirmation', (t) => {
-  const asked = run(t, REMOVE)
-  assert.equal(asked.answer.code, 'NOT_CONFIRMED')
-  assert.match(asked.answer.message, /lab-1/)
-  assert.deepEqual(asked.config.nodes, both)
-
-  const { answer, config, aliases, knownHosts } = run(t, [...REMOVE, '--confirm', 'one'])
-  assert.deepEqual(answer.forgotten, ['lab-1'])
-  assert.deepEqual(config.nodes, { two: both.two })
-  assert.equal(aliases.trim(), ALIASES.slice(2).join('').trim())
-  assert.equal(knownHosts, 'station-work-1 b\n')
-})
-
-test('a node that does not answer stays while one of its stations has a job', (t) => {
-  const job = { id: 'a', station: 'lab-1', project: 'app', workspace: '/app', mac: '/app.lab-1' }
-
-  const { answer, config } = run(t, [...REMOVE, '--confirm', 'one'], {
-    jobs: [{ ...job, repos: [] }],
+    assert.equal(status, 0)
+    assert.deepEqual(config, { nodes: { two: both.two }, mine: 'kept' })
+    assert.equal(aliases.trim(), ALIASES.slice(2).join('').trim())
   })
 
-  assert.equal(answer.code, 'HAS_JOB')
-  assert.deepEqual(config.nodes, both)
-})
+  test('a node with stations stays', async (t) => {
+    const { answer, config, aliases } = await run(t, REMOVE, { answer: busy })
 
-test('an alias without the name of its node is left alone, but its job counts', (t) => {
-  const otherAlias = alias('old-1', '10.0.0.1', 'ubuntu')
-  assert.match(run(t, REMOVE, { answer: empty, otherAlias }).aliases, /^Host old-1$/m)
-
-  const job = { id: 'a', station: 'old-1', project: 'app', workspace: '/app', mac: '/app.old-1' }
-  const jobs = [{ ...job, repos: [] }]
-  assert.equal(run(t, REMOVE, { answer: empty, otherAlias, jobs }).answer.code, 'HAS_JOB')
-})
-
-test('create does not take the name of a station on a node that is off', (t) => {
-  const { answer, aliases } = run(t, ['create', 'lab-1', '--on', 'two', '--no-link'])
-
-  assert.equal(answer.code, 'STATION_LOST')
-  assert.equal(aliases, ALIASES.join(''))
-})
-
-test('resize sends only what changes', (t) => {
-  const args = ['resize', 'lab-1', '--memory', '12', '--cpus', '8']
-  const { status, answer } = run(t, args, { answer: busy })
-
-  assert.equal(status, 0)
-  assert.deepEqual(answer, { station: 'lab-1', cpus: '8', memory: '12GiB', disk: '40GiB' })
-})
-
-test('resize without a limit says what it needs', (t) => {
-  const { answer } = run(t, ['resize', 'lab-1'], { answer: busy })
-
-  assert.equal(answer.code, 'NOTHING_TO_CHANGE')
-})
-
-test('list says which repositories no longer sync, and the station stays busy', (t) => {
-  const repo = (name: string, conflict?: string) => ({
-    name,
-    mac: `/app.lab-1/${name}`,
-    folder: `/app/${name}`,
-    source: `/${name}`,
-    baseRef: 'refs/heads/main',
-    conflict,
+    assert.equal(answer.code, 'HAS_STATIONS')
+    assert.deepEqual(config.nodes, both)
+    assert.equal(aliases, ALIASES.join(''))
   })
 
-  const job = { id: 'a', station: 'lab-1', project: 'app', workspace: '/app', mac: '/app.lab-1' }
+  test('a node that does not answer is forgotten only with a confirmation', async (t) => {
+    const [asked, confirmed] = await Promise.all([
+      run(t, REMOVE),
+      run(t, [...REMOVE, '--confirm', 'one']),
+    ])
 
-  const conflictsWith = (conflict?: string) => {
-    const jobs = [{ ...job, repos: [repo('api'), repo('web', conflict)] }]
-    const [line] = run(t, ['list'], { answer: busy, jobs }).answer.stations
-    assert.equal(line.state, 'busy')
+    assert.equal(asked.answer.code, 'NOT_CONFIRMED')
+    assert.match(asked.answer.message, /lab-1/)
+    assert.deepEqual(asked.config.nodes, both)
 
-    return line.conflicts
-  }
+    assert.deepEqual(confirmed.answer.forgotten, ['lab-1'])
+    assert.deepEqual(confirmed.config.nodes, { two: both.two })
+    assert.equal(confirmed.aliases.trim(), ALIASES.slice(2).join('').trim())
+    assert.equal(confirmed.knownHosts, 'station-work-1 b\n')
+  })
 
-  assert.deepEqual(conflictsWith('abc123'), ['/app.lab-1/web'])
-  assert.equal(conflictsWith(), undefined)
+  test('a node that does not answer stays while one of its stations has a job', async (t) => {
+    const job = { id: 'a', station: 'lab-1', project: 'app', workspace: '/app', mac: '/app.lab-1' }
+
+    const { answer, config } = await run(t, [...REMOVE, '--confirm', 'one'], {
+      jobs: [{ ...job, repos: [] }],
+    })
+
+    assert.equal(answer.code, 'HAS_JOB')
+    assert.deepEqual(config.nodes, both)
+  })
+
+  test('an alias without the name of its node is left alone, but its job counts', async (t) => {
+    const otherAlias = alias('old-1', '10.0.0.1', 'ubuntu')
+    const job = { id: 'a', station: 'old-1', project: 'app', workspace: '/app', mac: '/app.old-1' }
+    const jobs = [{ ...job, repos: [] }]
+
+    const [withoutJob, withJob] = await Promise.all([
+      run(t, REMOVE, { answer: empty, otherAlias }),
+      run(t, REMOVE, { answer: empty, otherAlias, jobs }),
+    ])
+
+    assert.match(withoutJob.aliases, /^Host old-1$/m)
+    assert.equal(withJob.answer.code, 'HAS_JOB')
+  })
+
+  test('create does not take the name of a station on a node that is off', async (t) => {
+    const { answer, aliases } = await run(t, ['create', 'lab-1', '--on', 'two', '--no-link'])
+
+    assert.equal(answer.code, 'STATION_LOST')
+    assert.equal(aliases, ALIASES.join(''))
+  })
+
+  test('resize sends only what changes', async (t) => {
+    const args = ['resize', 'lab-1', '--memory', '12', '--cpus', '8']
+    const { status, answer } = await run(t, args, { answer: busy })
+
+    assert.equal(status, 0)
+    assert.deepEqual(answer, { station: 'lab-1', cpus: '8', memory: '12GiB', disk: '40GiB' })
+  })
+
+  test('resize without a limit says what it needs', async (t) => {
+    const { answer } = await run(t, ['resize', 'lab-1'], { answer: busy })
+
+    assert.equal(answer.code, 'NOTHING_TO_CHANGE')
+  })
+
+  test('list says which repositories no longer sync, and the station stays busy', async (t) => {
+    const repo = (name: string, conflict?: string) => ({
+      name,
+      mac: `/app.lab-1/${name}`,
+      folder: `/app/${name}`,
+      source: `/${name}`,
+      baseRef: 'refs/heads/main',
+      conflict,
+    })
+
+    const job = { id: 'a', station: 'lab-1', project: 'app', workspace: '/app', mac: '/app.lab-1' }
+
+    const conflictsWith = async (conflict?: string) => {
+      const jobs = [{ ...job, repos: [repo('api'), repo('web', conflict)] }]
+      const [line] = (await run(t, ['list'], { answer: busy, jobs })).answer.stations
+      assert.equal(line.state, 'busy')
+
+      return line.conflicts
+    }
+
+    const [withConflict, withoutConflict] = await Promise.all([
+      conflictsWith('abc123'),
+      conflictsWith(),
+    ])
+
+    assert.deepEqual(withConflict, ['/app.lab-1/web'])
+    assert.equal(withoutConflict, undefined)
+  })
 })

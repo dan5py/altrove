@@ -1,10 +1,11 @@
 import assert from 'node:assert/strict'
-import { spawnSync } from 'node:child_process'
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { delimiter, join, resolve } from 'node:path'
+import { delimiter, join } from 'node:path'
 import { test } from 'node:test'
 import type { TestContext } from 'node:test'
+
+import { runCli } from './run-cli.ts'
 
 const station = {
   name: 'lab-1',
@@ -17,7 +18,7 @@ const station = {
 }
 
 /** What `altrove doctor` says of a station whose T3 Code has these variables for Claude. */
-function checksOf(t: TestContext, environment: { name: string; value: string }[]) {
+async function checksOf(t: TestContext, environment: { name: string; value: string }[]) {
   const home = mkdtempSync(join(tmpdir(), 'altrove-doctor-'))
   t.after(() => rmSync(home, { recursive: true, force: true }))
 
@@ -51,16 +52,13 @@ function checksOf(t: TestContext, environment: { name: string; value: string }[]
     { mode: 0o700 }
   )
 
-  const cli = resolve(import.meta.dirname, '../main.ts')
-
-  const { stdout } = spawnSync(process.execPath, [cli, 'doctor', '--json'], {
+  const { stdout } = await runCli(['doctor', '--json'], {
     cwd: home,
     env: {
       HOME: home,
       PATH: [bin, process.env.PATH].join(delimiter),
       ALTROVE_CONFIG: join(home, 'config.json'),
     },
-    encoding: 'utf8',
     timeout: 20_000,
   })
 
@@ -69,8 +67,14 @@ function checksOf(t: TestContext, environment: { name: string; value: string }[]
   return new Map(checks.map(({ what, detail }) => [what, detail]))
 }
 
-test('doctor takes a token of Claude in the settings of T3 Code for a sign-in', (t) => {
+test('doctor takes a token of Claude in the settings of T3 Code for a sign-in', async (t) => {
   const token = { name: 'CLAUDE_CODE_OAUTH_TOKEN', value: '' }
-  assert.equal(checksOf(t, [token]).get('agents'), 'claude')
-  assert.equal(checksOf(t, [{ name: 'OTHER', value: '' }]).get('agents'), 'none signed in')
+
+  const [withToken, withoutToken] = await Promise.all([
+    checksOf(t, [token]),
+    checksOf(t, [{ name: 'OTHER', value: '' }]),
+  ])
+
+  assert.equal(withToken.get('agents'), 'claude')
+  assert.equal(withoutToken.get('agents'), 'none signed in')
 })

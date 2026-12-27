@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { execFileSync, spawnSync } from 'node:child_process'
+import { execFileSync } from 'node:child_process'
 import {
   existsSync,
   mkdirSync,
@@ -10,9 +10,11 @@ import {
   writeFileSync,
 } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { delimiter, join, resolve } from 'node:path'
-import { test } from 'node:test'
+import { delimiter, join } from 'node:path'
+import { describe, test } from 'node:test'
 import type { TestContext } from 'node:test'
+
+import { runCli } from './run-cli.ts'
 
 const station = {
   running: true,
@@ -25,7 +27,7 @@ const station = {
 type State = 'clean' | 'used' | 'held'
 
 /** Asks for a job from a node that refuses to empty any station. Gives what it was asked, and the answer to the user. */
-function refusedJob(t: TestContext, stations: Record<string, State>, args: string[] = []) {
+async function refusedJob(t: TestContext, stations: Record<string, State>, args: string[] = []) {
   const home = realpathSync(mkdtempSync(join(tmpdir(), 'altrove-start-')))
   t.after(() => rmSync(home, { recursive: true, force: true }))
 
@@ -63,21 +65,16 @@ function refusedJob(t: TestContext, stations: Record<string, State>, args: strin
 
   writeFileSync(join(home, 'config.json'), JSON.stringify({ nodes: { one: { ssh: 'gate' } } }))
 
-  const { stdout } = spawnSync(
-    process.execPath,
-    [resolve(import.meta.dirname, '../main.ts'), 'job', 'feat/one', ...args, '--json'],
-    {
-      cwd: app,
-      env: {
-        HOME: home,
-        PATH: [join(home, 'bin'), process.env.PATH].join(delimiter),
-        ALTROVE_CONFIG: join(home, 'config.json'),
-        GIT_CONFIG_GLOBAL: '/dev/null',
-      },
-      encoding: 'utf8',
-      timeout: 20_000,
-    }
-  )
+  const { stdout } = await runCli(['job', 'feat/one', ...args, '--json'], {
+    cwd: app,
+    env: {
+      HOME: home,
+      PATH: [join(home, 'bin'), process.env.PATH].join(delimiter),
+      ALTROVE_CONFIG: join(home, 'config.json'),
+      GIT_CONFIG_GLOBAL: '/dev/null',
+    },
+    timeout: 20_000,
+  })
 
   const read = (file: string) =>
     existsSync(join(home, file)) ? readFileSync(join(home, file), 'utf8').trim() : ''
@@ -95,43 +92,57 @@ function refusedJob(t: TestContext, stations: Record<string, State>, args: strin
   }
 }
 
-test('a job takes the next station if somebody works on the first one without a job', (t) => {
-  const { asked, answer } = refusedJob(t, { 'lab-1': 'clean', 'lab-2': 'clean' })
-  assert.deepEqual(asked, ['lab-1', 'lab-2'])
-  assert.equal(answer.code, 'ORDER_REFUSED')
-})
+describe('start-job', { concurrency: true }, () => {
+  test('a job takes the next station if somebody works on the first one without a job', async (t) => {
+    const { asked, answer } = await refusedJob(t, { 'lab-1': 'clean', 'lab-2': 'clean' })
+    assert.deepEqual(asked, ['lab-1', 'lab-2'])
+    assert.equal(answer.code, 'ORDER_REFUSED')
+  })
 
-test('a job that names a station does not take another one', (t) => {
-  const { asked } = refusedJob(t, { 'lab-1': 'clean', 'lab-2': 'clean' }, ['--on', 'lab-2'])
-  assert.deepEqual(asked, ['lab-2'])
-})
+  test('a job that names a station does not take another one', async (t) => {
+    const { asked } = await refusedJob(t, { 'lab-1': 'clean', 'lab-2': 'clean' }, ['--on', 'lab-2'])
+    assert.deepEqual(asked, ['lab-2'])
+  })
 
-test('a station that is not empty is taken only by name', (t) => {
-  const { asked, answer } = refusedJob(t, { 'lab-1': 'used' })
-  assert.deepEqual(asked, [])
-  assert.equal(answer.code, 'NO_FREE_STATION')
+  test('a station that is not empty is taken only by name', async (t) => {
+    const [unnamed, named] = await Promise.all([
+      refusedJob(t, { 'lab-1': 'used' }),
+      refusedJob(t, { 'lab-1': 'used' }, ['--on', 'lab-1']),
+    ])
 
-  const named = refusedJob(t, { 'lab-1': 'used' }, ['--on', 'lab-1'])
-  assert.deepEqual(named.asked, ['lab-1'])
-})
+    assert.deepEqual(unnamed.asked, [])
+    assert.equal(unnamed.answer.code, 'NO_FREE_STATION')
+    assert.deepEqual(named.asked, ['lab-1'])
+  })
 
-test('a station on hold is not taken, not even by name', (t) => {
-  const { asked, answer } = refusedJob(t, { 'lab-1': 'held' })
-  assert.deepEqual(asked, [])
-  assert.equal(answer.code, 'NO_FREE_STATION')
-  assert.doesNotMatch(answer.message, /--on/)
+  test('a station on hold is not taken, not even by name', async (t) => {
+    const [unnamed, named] = await Promise.all([
+      refusedJob(t, { 'lab-1': 'held' }),
+      refusedJob(t, { 'lab-1': 'held' }, ['--on', 'lab-1']),
+    ])
 
-  const named = refusedJob(t, { 'lab-1': 'held' }, ['--on', 'lab-1'])
-  assert.deepEqual(named.asked, [])
-  assert.equal(named.answer.code, 'STATION_HELD')
-})
+    assert.deepEqual(unnamed.asked, [])
+    assert.equal(unnamed.answer.code, 'NO_FREE_STATION')
+    assert.doesNotMatch(unnamed.answer.message, /--on/)
+    assert.deepEqual(named.asked, [])
+    assert.equal(named.answer.code, 'STATION_HELD')
+  })
 
-test('a job on a station of another computer links it to this one', (t) => {
-  const { linked } = refusedJob(t, { 'lab-1': 'clean', 'lab-2': 'clean' }, ['--on', 'lab-2'])
-  assert.deepEqual(linked, ['lab-2'])
-})
+  test('a job on a station of another computer links it to this one', async (t) => {
+    const { linked } = await refusedJob(t, { 'lab-1': 'clean', 'lab-2': 'clean' }, [
+      '--on',
+      'lab-2',
+    ])
+    assert.deepEqual(linked, ['lab-2'])
+  })
 
-test('the node gives a free station to one computer, and a station in use only by name', (t) => {
-  assert.match(refusedJob(t, { 'lab-1': 'clean' }).order, / free$/)
-  assert.doesNotMatch(refusedJob(t, { 'lab-1': 'used' }, ['--on', 'lab-1']).order, /free/)
+  test('the node gives a free station to one computer, and a station in use only by name', async (t) => {
+    const [free, named] = await Promise.all([
+      refusedJob(t, { 'lab-1': 'clean' }),
+      refusedJob(t, { 'lab-1': 'used' }, ['--on', 'lab-1']),
+    ])
+
+    assert.match(free.order, / free$/)
+    assert.doesNotMatch(named.order, /free/)
+  })
 })

@@ -67,7 +67,7 @@ jobs:
             real_base=true
             if [ -n "$PUSH_BEFORE" ] && [[ "$PUSH_BEFORE" != 0000000000000000000000000000000000000000 ]] &&
               git cat-file -e "$PUSH_BEFORE^{commit}" 2>/dev/null &&
-              files=$(git -c core.quotePath=false diff --name-only "$PUSH_BEFORE" "$HEAD_SHA"); then
+              files=$(git -c core.quotePath=false diff --name-only --no-renames "$PUSH_BEFORE" "$HEAD_SHA"); then
               real_base=false
               while IFS= read -r file; do
                 [ -n "$file" ] || continue
@@ -81,9 +81,9 @@ jobs:
           fi
 
           if git rev-parse --verify -q HEAD^2 >/dev/null 2>&1; then
-            files=$(git -c core.quotePath=false diff --name-only HEAD^1 HEAD) || { write_out true true "$all_distros_json" true; exit 0; }
+            files=$(git -c core.quotePath=false diff --name-only --no-renames HEAD^1 HEAD) || { write_out true true "$all_distros_json" true; exit 0; }
           elif [ -n "$PR_BASE" ] && git cat-file -e "$PR_BASE^{commit}" 2>/dev/null; then
-            files=$(git -c core.quotePath=false diff --name-only "$PR_BASE...HEAD") || { write_out true true "$all_distros_json" true; exit 0; }
+            files=$(git -c core.quotePath=false diff --name-only --no-renames "$PR_BASE...HEAD") || { write_out true true "$all_distros_json" true; exit 0; }
           else
             write_out true true "$all_distros_json" true
             exit 0

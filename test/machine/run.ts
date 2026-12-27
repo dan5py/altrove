@@ -85,6 +85,11 @@ let failed = true
 try {
   const prepared = prepareUser(userTag)
   const packed = pack()
+
+  // They are awaited later: until then an error must not end the program before it cleans up.
+  prepared.catch(() => {})
+  packed.catch(() => {})
+
   const image = await download(name)
   const here = MAC ? '127.0.0.1' : (linuxGateway() ?? addressOfThisComputer(await prepared))
 

@@ -3,12 +3,15 @@
 // The machine is a virtual one, made by QEMU from the cloud image of the distribution. The computer of the user is a
 // container with an empty home folder. Needs QEMU, Docker and about 20 GB of disk. Takes 5 to 10 minutes.
 // KEEP=1 leaves the machine on at the end, or after a failure, until Ctrl-C.
+// BASE_IMAGE=FILE imports station-base from an archive instead of building it, when FILE exists.
+// EXPORT_BASE=FILE saves station-base to FILE after a real build.
 import { execFileSync, spawn, spawnSync } from 'node:child_process'
 import type { ChildProcess } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { once } from 'node:events'
 import {
   createReadStream,
+  createWriteStream,
   existsSync,
   globSync,
   mkdirSync,
@@ -16,6 +19,7 @@ import {
   readFileSync,
   renameSync,
   rmSync,
+  statSync,
   writeFileSync,
 } from 'node:fs'
 import { createServer } from 'node:http'
@@ -67,6 +71,14 @@ const FIRST = { ssh: 2201 + shift, t3: 3774 + shift }
 
 const box = mkdtempSync(join(tmpdir(), 'altrove-machine-'))
 const userTag = `altrove-test-user-${process.pid}`
+const baseImagePath = process.env.BASE_IMAGE
+
+const baseImageStat =
+  baseImagePath && existsSync(baseImagePath) ? statSync(baseImagePath) : undefined
+
+const baseImage = baseImageStat?.isFile() && baseImageStat.size > 0 ? baseImagePath : undefined
+
+const exportBase = baseImage ? undefined : process.env.EXPORT_BASE
 let machine: ChildProcess | undefined
 let hasUserImage = false
 let failed = true
@@ -175,10 +187,7 @@ function addressOfThisComputer(userImage: string): string {
   return found.split(/\s/)[0]!
 }
 
-async function startMachine(image: string, here: string): Promise<number> {
-  const key = join(box, 'key')
-  execFileSync('ssh-keygen', ['-q', '-t', 'ed25519', '-N', '', '-f', key])
-
+async function startServer(key: string): Promise<number> {
   // The only thing that the machine is told about itself, as by a cloud provider.
   const files: Record<string, string> = {
     '/meta-data': `instance-id: ${name}\nlocal-hostname: node\n`,
@@ -200,13 +209,67 @@ write_files:
   }
 
   const server = createServer((request, response) => {
+    if (request.method === 'GET' && request.url === '/station-base' && baseImage) {
+      response.writeHead(200, { 'Content-Length': statSync(baseImage).size })
+
+      const stream = createReadStream(baseImage)
+      stream.on('error', () => response.destroy())
+      stream.pipe(response)
+
+      return
+    }
+
+    if (request.method === 'PUT' && request.url === '/station-base' && exportBase) {
+      mkdirSync(dirname(exportBase), { recursive: true })
+
+      const part = `${exportBase}.part`
+      const output = createWriteStream(part)
+      let aborted = false
+
+      const cancel = () => {
+        if (aborted) return
+
+        aborted = true
+        output.destroy()
+        rmSync(part, { force: true })
+        response.destroy()
+      }
+
+      request.on('aborted', cancel)
+      output.on('error', cancel)
+
+      output.on('finish', () => {
+        if (aborted || !request.complete) {
+          cancel()
+
+          return
+        }
+
+        renameSync(part, exportBase)
+        response.writeHead(200).end()
+      })
+
+      request.pipe(output)
+
+      return
+    }
+
     const content = files[request.url ?? '']
     response.writeHead(content === undefined ? 404 : 200).end(content)
   })
+
+  server.requestTimeout = 0
   await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
   server.unref()
 
-  const { port } = server.address() as AddressInfo
+  return (server.address() as AddressInfo).port
+}
+
+async function startMachine(image: string, here: string): Promise<number> {
+  const key = join(box, 'key')
+  execFileSync('ssh-keygen', ['-q', '-t', 'ed25519', '-N', '', '-f', key])
+
+  const port = await startServer(key)
   const disk = join(box, 'disk.qcow2')
   execFileSync('qemu-img', ['create', '-q', '-f', 'qcow2', '-F', 'qcow2', '-b', image, disk, '80G'])
 
@@ -288,6 +351,14 @@ interface PackageRun {
 async function tryPackage({ archive, address, metaPort, userImage }: PackageRun): Promise<boolean> {
   execFileSync('cp', [join(import.meta.dirname, 'scenario.sh'), box])
   writeFileSync(join(box, 'network-port'), String(metaPort))
+
+  if (baseImage) {
+    writeFileSync(join(box, 'base-image-url'), `http://10.0.2.2:${metaPort}/station-base`)
+  }
+
+  if (exportBase) {
+    writeFileSync(join(box, 'export-base-url'), `http://10.0.2.2:${metaPort}/station-base`)
+  }
 
   writeFileSync(
     join(box, 'ssh-config'),

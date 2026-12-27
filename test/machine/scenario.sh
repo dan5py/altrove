@@ -22,12 +22,49 @@ mkdir -p ~/.ssh; cp /box/ssh-config ~/.ssh/config; cp /box/key ~/.ssh/key; chmod
 git config --global user.name Me; git config --global user.email me@example.com; git config --global init.defaultBranch main
 check "npm installs the package" npm install --silent --global "$1"
 altrove --version
+package=$(npm root --global)/altrove
+if [ -r /box/base-image-url ]; then
+  base_url=$(cat /box/base-image-url)
+  # Replace only image/build in the installed package so node add still runs its real install path.
+  cat > "$package/node/image/build" <<EOF
+#!/bin/bash
+set -euo pipefail
+here=\$(dirname "\$(readlink -f "\$0")")
+[ \$EUID = 0 ] || exec sudo --preserve-env=STATION_IMAGE "\$here/build" "\$@"
+export HOME=/root
+IMAGE=\${STATION_IMAGE:-station-base}
+incus() { command incus "\$@" </dev/null; }
+install -d -m 700 /run/altrove; exec 9>/run/altrove/.image.lock; flock -n 9 || { echo "build: another build is running" >&2; exit 1; }
+pending=/var/lib/altrove/\$IMAGE.pending
+install -d /var/lib/altrove; touch "\$pending"
+if [ "\${1:-}" = --if-changed ] && incus query "/1.0/images/aliases/\$IMAGE" >/dev/null 2>&1; then
+  rm "\$pending"; echo "nothing newer: \$IMAGE stays as it is"; exit 0
+fi
+tmp=\$(mktemp -d); trap 'rm -rf "\$tmp"' EXIT
+curl -fsSL -o "\$tmp/base" "$base_url"
+incus image import "\$tmp/base" --alias "\$IMAGE" --reuse
+rm "\$pending"
+EOF
+  chmod 755 "$package/node/image/build"
+fi
 
 step "A machine becomes a node"
 started=$SECONDS; altrove node add home machine; echo "$((SECONDS - started)) s"
 check "a second time changes nothing" altrove update
 check "it reports its version" bash -c 'ssh -i ~/.ssh/id_ed25519_altrove_nodes altrove-home status | grep "\"version\":\"$(altrove --version)\""'
 check "it has swap and the rules" ssh machine 'sudo swapon --show | grep -q . && sudo nft list table inet altrove'
+if [ -r /box/export-base-url ]; then
+  started=$SECONDS
+  check "export station-base" ssh machine sudo bash -euo pipefail -s "$(cat /box/export-base-url)" <<'EOF'
+url=$1
+tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
+incus image export station-base "$tmp/base" >/dev/null
+set -- "$tmp"/base*
+[ $# = 1 ]
+curl -fsS -T "$1" "$url"
+EOF
+  echo "$((SECONDS - started)) s"
+fi
 
 step "Stations"
 started=$SECONDS; check "create" altrove create lab-1 --memory 2 --disk 15 --cpus 2 --no-link; echo "$((SECONDS - started)) s"
@@ -129,7 +166,6 @@ check "one of two jobs gets the station" bash -c 'cat /tmp/race; [ "$(grep -c "\
 ssh altrove-home reset lab-1 - later >/dev/null; emptied
 
 step "Another version"
-package=$(npm root --global)/altrove
 become() { npm pkg set version="$1" --prefix "$package"; }
 updated() { altrove update --json | node -p 'JSON.parse(fs.readFileSync(0)).parts.find(({ what }) => what == "node home").state'; }
 is() { local found; found=$("${@:2}") || true; [ "$found" = "$1" ] || { echo "$found"; return 1; }; }

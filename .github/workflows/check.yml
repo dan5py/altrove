@@ -160,7 +160,7 @@ jobs:
   code-macos:
     if: (github.event_name != 'schedule' || github.repository == 'dan5py/altrove') && needs.changes.outputs.code == 'true'
     needs: changes
-    runs-on: macos-latest
+    runs-on: macos-26-intel
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -218,12 +218,13 @@ jobs:
       - name: Run machine test
         env:
           BASE_IMAGE: ${{ needs.changes.outputs.real_base != 'true' && format('{0}/station-base.tar.zst', runner.temp) || '' }}
-          EXPORT_BASE: ${{ github.event_name != 'pull_request' && github.ref == 'refs/heads/main' && github.repository == 'dan5py/altrove' && matrix.name == 'ubuntu-26.04' && steps.base-cache.outputs.cache-matched-key == '' && format('{0}/station-base.tar.zst', runner.temp) || '' }}
+          EXPORT_BASE: ${{ (((github.event_name != 'pull_request' && github.ref == 'refs/heads/main') || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == 'dan5py/altrove')) && github.repository == 'dan5py/altrove' && matrix.name == 'ubuntu-26.04' && steps.base-cache.outputs.cache-matched-key == '') && format('{0}/station-base.tar.zst', runner.temp) || '' }}
+          PROFILE: ${{ matrix.name == 'ubuntu-26.04' && '1' || '' }}
         run: node test/machine/run.ts ${{ matrix.name }}
       - name: Save station-base cache
         if: >-
-          github.event_name != 'pull_request' &&
-          github.ref == 'refs/heads/main' &&
+          ((github.event_name != 'pull_request' && github.ref == 'refs/heads/main') ||
+          (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == 'dan5py/altrove')) &&
           github.repository == 'dan5py/altrove' &&
           matrix.name == 'ubuntu-26.04' &&
           steps.base-cache.outputs.cache-matched-key == ''

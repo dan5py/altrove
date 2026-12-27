@@ -79,27 +79,51 @@ const baseImageStat =
 const baseImage = baseImageStat?.isFile() && baseImageStat.size > 0 ? baseImagePath : undefined
 
 const exportBase = baseImage ? undefined : process.env.EXPORT_BASE
+const profile = Boolean(process.env.PROFILE)
+const startedAt = Date.now()
+
+function mark(label: string) {
+  if (profile) {
+    console.info(`[profile] ${label} at +${((Date.now() - startedAt) / 1000).toFixed(1)}s`)
+  }
+}
+
 let machine: ChildProcess | undefined
 let hasUserImage = false
 let failed = true
 try {
-  const prepared = prepareUser(userTag)
-  const packed = pack()
+  const prepared = prepareUser(userTag).then((tag) => {
+    mark('prepareUser done')
+    return tag
+  })
+
+  const packed = pack().then((file) => {
+    mark('pack done')
+    return file
+  })
 
   // They are awaited later: until then an error must not end the program before it cleans up.
   prepared.catch(() => {})
   packed.catch(() => {})
 
   const image = await download(name)
+
+  mark('download done')
+
   const here = MAC ? '127.0.0.1' : (linuxGateway() ?? addressOfThisComputer(await prepared))
 
   const [metaPort, archive, userImage] = await Promise.all([
-    startMachine(image, here),
+    startMachine(image, here).then((port) => {
+      mark('startMachine done')
+      return port
+    }),
     packed,
     prepared,
   ])
 
   const address = MAC ? addressOfThisComputer(userImage) : here
+
+  mark('tryPackage start')
   failed = !(await tryPackage({ archive, address, metaPort, userImage }))
   if (process.env.KEEP) await sleep(2 ** 31 - 1)
 } finally {
@@ -381,7 +405,8 @@ async function tryPackage({ archive, address, metaPort, userImage }: PackageRun)
     ].join('\n')
   )
 
-  const command = `run --rm -v ${box}:/box:ro ${userImage} bash /box/scenario.sh /box/${archive}`
+  const envFlag = profile ? '-e PROFILE=1 ' : ''
+  const command = `run --rm ${envFlag}-v ${box}:/box:ro ${userImage} bash /box/scenario.sh /box/${archive}`
 
   // Without blocking: the machine asks this program about itself at every start.
   const [code] = await once(spawn('docker', words(command), { stdio: 'inherit' }), 'exit')

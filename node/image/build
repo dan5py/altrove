@@ -1,0 +1,50 @@
+#!/bin/bash
+# Usage: image/build [--if-changed]
+# Builds the image station-base, or $STATION_IMAGE. With --if-changed it stops at once when every tool in the current
+# image is still the newest one, these scripts are the same and the image is less than a week old: the week is for the
+# updates of Ubuntu's own packages, which change too often to follow one by one.
+# If a build fails, the image of before stays in place. T3 comes from the channel in node.conf: latest, nightly or preview.
+set -euo pipefail
+here=$(dirname "$(readlink -f "$0")")
+[ $EUID = 0 ] || exec sudo --preserve-env=STATION_IMAGE,KEEP_FAILED "$here/build" "$@"
+export HOME=/root
+[ ! -r /etc/altrove/node.conf ] || . /etc/altrove/node.conf
+IMAGE=${STATION_IMAGE:-station-base} B=altrove-build
+cd "$here"
+incus() { command incus "$@" </dev/null; }  # incus reads YAML from stdin when it is not a terminal
+die() { echo "build: $*" >&2; exit 1; }
+install -d -m 700 /run/altrove; exec 9>/run/altrove/.image.lock; flock -n 9 || die "another build is running"
+# The gate reports a build that leaves this file. Also one that a restart of the node cut short.
+pending=/var/lib/altrove/$IMAGE.pending
+install -d /var/lib/altrove; touch "$pending"
+
+get() { curl -fsSL --retry 3 -m 30 "$1"; }
+tag() { get "https://registry.npmjs.org/-/package/$1/dist-tags" | jq -er --arg tag "$2" '.[$tag]'; }
+versions() {
+  echo "t3 $(tag t3 "${T3_CHANNEL:-latest}")"
+  echo "claude $(tag @anthropic-ai%2fclaude-code latest)"
+  echo "codex $(tag @openai%2fcodex latest)"
+  echo "pnpm $(tag pnpm latest)"
+  echo "antigravity $(get https://antigravity-cli-auto-updater-974169037036.us-central1.run.app/manifests/linux_amd64.json | jq -er .version)"
+  echo "node $(get https://nodejs.org/dist/index.json | jq -er 'map(select(.lts))[0].version')"
+  echo "mise $(get https://mise.jdx.dev/VERSION)"
+}
+found=$(versions) && [ "$(grep -cE '^[a-z0-9]+ [^ ]+$' <<<"$found")" = 7 ] || die "cannot read the newest versions: ${found//$'\n'/, }"
+inputs=$({ echo "$found"; sha256sum build publish provision.sh finalize.sh station-* sshd-station.conf t3-threads; } | sha256sum | cut -c1-32)
+if [ "${1:-}" = --if-changed ] && [ "$(incus image get-property "$IMAGE" station.inputs 2>/dev/null)" = "$inputs" ]; then
+  made=$(incus image info "$IMAGE" | sed -n 's/^ *Created: //p' | cut -d' ' -f1,2 | tr / -)
+  if [ $(($(date +%s) - $(date -d "$made" +%s))) -lt $((7 * 86400)) ]; then rm "$pending"; echo "nothing newer: $IMAGE stays as it is"; exit 0; fi
+fi
+echo "building $IMAGE with ${found//$'\n'/, }"
+
+incus delete -f $B 2>/dev/null || true
+[ -n "${KEEP_FAILED:-}" ] || trap 'incus delete -f $B 2>/dev/null || true' EXIT
+incus launch images:ubuntu/26.04 $B -p station -c security.nesting=true -c limits.memory=4GiB
+for _ in $(seq 60); do incus exec $B -- timeout 3 bash -c '</dev/tcp/github.com/443' 2>/dev/null && break; sleep 1; done
+for f in provision.sh finalize.sh station-keep station-keep.service station-trim-caches station-playwright sshd-station.conf t3-threads; do incus file push "$f" "$B/root/$f"; done
+incus exec $B --env T3_VERSION="$(sed -n 's/^t3 //p' <<<"$found")" -- bash /root/provision.sh
+incus exec $B -- bash /root/finalize.sh
+incus stop $B
+STATION_INPUTS=$inputs ./publish $B "$IMAGE"
+rm "$pending"
+incus delete -f $B   # also with KEEP_FAILED

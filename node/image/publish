@@ -1,0 +1,25 @@
+#!/bin/bash
+# Usage: image/publish CONTAINER NAME   Saves a stopped container as the image NAME.
+# The image that had that name becomes NAME-previous, and the older one is deleted.
+set -euo pipefail
+[ $EUID = 0 ] || exec sudo --preserve-env=STATION_INPUTS "$(readlink -f "$0")" "$@"
+export HOME=/root
+incus() { command incus "$@" </dev/null; }
+box=$1 name=$2
+has() { incus image alias list -f csv -c a | grep -qx "$1"; }
+# What `station` reads before it creates or resets a station: 1 if the image lets the Mac in and has t3-threads. A project
+# can have put anything there, so only the start is read. Without `grep -q`, which can end before the file does.
+file() { incus file pull "$box/$1" - 2>/dev/null | head -c 65536 | tr -d '\0' || true; }
+ssh=0
+if file etc/ssh/sshd_config.d/10-station.conf | grep -x 'AuthorizedKeysFile /keep/ssh/authorized_keys' >/dev/null &&
+  file usr/local/sbin/station-keep | grep '/keep/ssh/authorized_keys' >/dev/null && [ -n "$(file usr/local/bin/t3-threads)" ]; then ssh=1; fi
+incus publish "$box" station.ssh=$ssh station.inputs="${STATION_INPUTS:-}" --alias "$name-new" --reuse --compression zstd
+# Only now that the new image is safe.
+if has "$name"; then
+  if has "$name-previous"; then incus image delete "$name-previous"; fi
+  incus image alias rename "$name" "$name-previous"
+fi
+incus image alias rename "$name-new" "$name"
+# Stations that no job uses yet move to the new version now, so that nobody waits for it later.
+station=$(dirname "$(readlink -f "$0")")/../station
+[ ! -e /etc/altrove/node.conf ] || "$station" refresh "$name"

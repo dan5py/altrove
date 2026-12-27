@@ -1,0 +1,82 @@
+#!/usr/bin/python3 -I
+"""Usage: t3-threads [FOLDER]
+
+Prints the threads of this machine's T3 server as JSON: folder, status of T3, and turn, which is
+  running  while a turn runs, waits for an answer or has background tasks
+  queued   when a message waits and nothing runs: after a failure it can stay so until someone acts in T3
+  none     when the thread is idle
+and asking, whether its turn waits for the user: for an answer or for a permission.
+With FOLDER, only the threads that work in it, above it or below it.
+Needs no login. Exits 1, without output, if T3 does not answer or its database has changed shape.
+
+The status comes from T3 itself. The database, opened read-only, adds the folder, which the T3 command does not print.
+"""
+import json, os, sqlite3, subprocess, sys
+from concurrent.futures import ThreadPoolExecutor
+
+RUNNING = {"preparing", "starting", "running", "waiting"}
+HOME = os.path.expanduser("~")
+WANTED = sys.argv[1] if len(sys.argv) > 1 else None
+
+
+def related(folder):
+    if WANTED is None:
+        return True
+    a, b = os.path.realpath(folder), os.path.realpath(WANTED)
+    return os.path.commonpath([a, b]) in (a, b)
+
+
+def ask(project):
+    out = subprocess.run(
+        [f"{HOME}/.t3/bin/t3", "thread", "list", "--project", project, "--json"],
+        capture_output=True, timeout=30, check=True,
+    ).stdout
+    threads = json.loads(out)
+    if not isinstance(threads, list):
+        raise ValueError("invalid thread list")
+    return threads
+
+
+try:
+    db = sqlite3.connect(f"file:{HOME}/.t3/userdata/statev2.sqlite?mode=ro", uri=True, timeout=5)
+    roots = "SELECT project_id, workspace_root FROM projection_projects WHERE deleted_at IS NULL"
+    query = (
+        "SELECT thread_id, project_id, title, json_extract(payload_json, '$.worktreePath'),"
+        " (SELECT json_group_array(status) FROM orchestration_v2_projection_runs r WHERE r.thread_id = t.thread_id)"
+        " FROM orchestration_v2_projection_threads t WHERE deleted_at IS NULL"
+    )
+    projects, rows = dict(db.execute(roots)), db.execute(query).fetchall()
+    # T3 keeps the projects of earlier jobs, and each question takes a third of a second: leave out the projects that
+    # cannot have a thread in FOLDER, and ask about the others together.
+    asked = {p for p, root in projects.items() if related(root)} | {
+        row[1] for row in rows if row[1] in projects and row[3] and related(row[3])}
+    live = {}
+    with ThreadPoolExecutor(4) as pool:
+        for item in (item for threads in pool.map(ask, asked) for item in threads):
+            if not isinstance(item["status"], str) or not item["status"]:
+                raise ValueError("missing thread status")
+            live[item["threadId"]] = item
+    # A thread can start between reading the database and asking T3. Its folder is unknown, so the check fails.
+    # In a project that was left out, only the database shows it.
+    places = lambda rows: {(row[0], row[1], row[3]) for row in rows}
+    changed = dict(db.execute(roots)) != projects or places(db.execute(query)) != places(rows)
+    if changed or live.keys() - {row[0] for row in rows if row[1] in projects}:
+        raise ValueError("thread list changed during the check")
+except (sqlite3.Error, subprocess.SubprocessError, OSError, ValueError, KeyError, TypeError) as e:
+    sys.exit(f"t3-threads: {type(e).__name__}: {e}")
+
+
+result = []
+for thread, project, title, worktree, runs in rows:
+    if project not in projects:
+        continue
+    folder, t = worktree or projects[project], live.get(thread, {})
+    if not related(folder):
+        continue
+    # A thread that T3 leaves out of its list, such as an archived one, still counts through its runs.
+    seen = {t.get("status"), *json.loads(runs)}
+    active = seen & RUNNING or t.get("pendingBackgroundTasks") or t.get("waitingForInput")
+    turn = "running" if active else "queued" if "queued" in seen else "none"
+    result.append({"thread": thread, "title": title, "folder": folder, "status": t.get("status"), "turn": turn,
+                   "asking": bool(t.get("waitingForInput"))})
+print(json.dumps(result, indent=1, ensure_ascii=False))

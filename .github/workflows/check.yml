@@ -1,0 +1,70 @@
+name: Check
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  # The nodes download the newest T3 Code, agents and tools, which can break without a change here.
+  schedule:
+    - cron: '0 3 * * *'
+
+permissions:
+  contents: read
+
+# A new push to a pull request stops the checks of the one before.
+concurrency:
+  group: check-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
+
+jobs:
+  code:
+    # Not every night in the forks.
+    if: github.event_name != 'schedule' || github.repository == 'dan5py/altrove'
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm lint
+      - run: pnpm format:check
+      - run: pnpm types
+      - run: pnpm test
+      - run: npm pack
+      - run: test/install.sh altrove-*.tgz
+
+  # A real machine for each distribution, from the installation of the package to the removal of the node.
+  machine:
+    if: github.event_name != 'schedule' || github.repository == 'dan5py/altrove'
+    strategy:
+      fail-fast: false
+      matrix:
+        name: [ubuntu-24.04, ubuntu-26.04, debian-13]
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - name: Install QEMU
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -yq --no-install-recommends qemu-system-x86 qemu-utils
+          sudo chmod 666 /dev/kvm
+      - run: node test/machine/run.ts ${{ matrix.name }}

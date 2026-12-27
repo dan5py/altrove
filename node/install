@@ -1,0 +1,298 @@
+#!/bin/bash
+# Turns an Ubuntu 24.04 or later, or a Debian 13, into a node for stations. Run it as root:
+#   ./install --address ADDRESS --node-key FILE --station-key FILE [--pool-size 100GiB] [--revision ID] [--version X.Y.Z] [--client IP]
+# ADDRESS is how the computers reach this machine: an IPv4 address or a name. NODE_KEY may only run the gate, STATION_KEY
+# is let into the stations: both are ed25519 public keys, added to the ones of the other computers. ID says which content
+# these files have, and X.Y.Z which release of Altrove they are from: the gate reports both. CLIENT is where the connections of the laptop come from. Safe to run again. Details go to /var/log/altrove-install.log.
+set -Eeuo pipefail
+export LC_ALL=C.UTF-8   # the output of other programs is read below
+log=/var/log/altrove-install.log
+[ $EUID = 0 ] || { echo "install: run it as root" >&2; exit 1; }
+usage="usage: ./install --address ADDRESS --node-key FILE --station-key FILE [--pool-size 100GiB] [--revision ID] [--version X.Y.Z] [--client IP]"
+address= node_key= station_key= pool_size= revision= version= client=
+while [ $# -gt 0 ]; do
+  case $1 in
+  --address) address=${2:-} ;; --node-key) node_key=${2:-} ;; --station-key) station_key=${2:-} ;; --pool-size) pool_size=${2:-} ;;
+  --revision) revision=${2:-} ;; --version) version=${2:-} ;; --client) client=${2:-} ;;
+  *) echo "$usage" >&2; exit 1 ;;
+  esac
+  shift; [ $# = 0 ] || shift
+done
+[ -n "$address" ] && [ -n "$node_key" ] && [ -n "$station_key" ] || { echo "$usage" >&2; exit 1; }
+node_key=$(realpath -e "$node_key")
+station_key=$(realpath -e "$station_key")
+cd "$(dirname "$(readlink -f "$0")")"
+
+touch "$log"; chmod 600 "$log"; exec 3>&1 >>"$log" 2>&1 </dev/null
+# One line per step: ".." while it works, then "ok" and what came out. Only a terminal can write over a line.
+now=Machine
+clear_line() { [ ! -t 3 ] || printf '\r\033[K' >&3; }
+say() { clear_line; echo "$*" >&3; echo "== $(date '+%F %T') $*"; }
+begin() { now=$1; clear_line; [ ! -t 3 ] || printf '  ..  %-11s %s' "$1" "$2" >&3; echo "== $(date '+%F %T') $*"; }
+finish() { say "$(printf '  ok  %-11s %s' "$now" "$*")"; }
+die() { trap - ERR; say "Stopped: $*"; exit 1; }
+trap 'say "Failed at $now. Last lines of $log:"; tail -n 8 "$log" >&3' ERR
+echo "== $(date '+%F %T') install $address"
+
+# --- What another computer has installed here
+# One at a time, until the end: two computers would mix their files and lose their keys.
+install -d -m 700 /run/altrove; exec 5>/run/altrove/.install.lock
+flock -n 5 || { say "Waiting for the installation of another computer"; flock -w 1800 5 || die "another installation is still running"; }
+lib=/usr/local/lib/altrove
+installed=$(cat $lib/version 2>/dev/null) || true
+is_release() { [[ $1 =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; }
+if is_release "$version" && is_release "$installed" && dpkg --compare-versions "$version" lt "$installed"; then
+  # With the same files there is nothing to take back, and a computer that is behind can still be added.
+  [ "$revision" = "$(cat $lib/revision 2>/dev/null)" ] || die "this node has Altrove $installed, newer than $version. Update Altrove on your computer first"
+  version=$installed
+fi
+# Another address would move the stations away from the computers that use them now.
+current=$( (. /etc/altrove/node.conf && echo "$SSH_ADDRESS") 2>/dev/null) || true
+if [ -n "$current" ] && [ "$current" != "$address" ] && ! grep -qF "$(cut -d' ' -f2 "$node_key")" /var/lib/altrove-gate/.ssh/authorized_keys 2>/dev/null; then
+  die "this node is used at $current from another computer. Add --address $current"
+fi
+
+# --- What is this machine
+. /etc/os-release
+case $ID in
+ubuntu) dpkg --compare-versions "$VERSION_ID" ge 24.04 || die "Ubuntu 24.04 or later required (found $VERSION_ID)" ;;
+debian) [ "${VERSION_ID:-0}" -ge 13 ] || die "Debian 13 or later required" ;;
+*) die "Ubuntu or Debian required (found $ID)" ;;
+esac
+arch=$(dpkg --print-architecture)
+[[ $arch =~ ^(amd64|arm64)$ ]] || die "amd64 or arm64 required (found $arch)"
+[ -d /run/systemd/system ] || die "systemd required"
+# The interface towards the internet, whatever its name.
+uplink=$(ip -4 route get 1.1.1.1 | grep -oP 'dev \K\S+') || die "no IPv4 route to the internet"
+own=$(ip -4 route get 1.1.1.1 | grep -oP 'src \K\S+')
+memory=$(awk '/^MemTotal/{print int($2/1048576 + 0.5)}' /proc/meminfo)
+echo "$PRETTY_NAME on $arch, connected through $uplink"
+first_time=; [ -e /usr/local/lib/altrove/gate ] || first_time=1
+
+# The name can lead to this machine through a router that translates addresses: then listen on the machine's own address.
+target=$(getent ahostsv4 "$address" | awk 'NR == 1 {print $1}') || true
+[ -n "$target" ] || die "$address does not resolve to an IPv4 address"
+# T3 Code is not encrypted, and anybody who reaches it can try to get in.
+is_private() { [[ $1 =~ ^(0\.|10\.|127\.|169\.254\.|192\.168\.|172\.(1[6-9]|2[0-9]|3[01])\.|100\.(6[4-9]|[7-9][0-9]|1[01][0-9]|12[0-7])\.)[0-9.]+$ ]]; }
+if ip -4 -o addr | grep -F " $target/" >/dev/null; then listen=$target; else listen=$own; fi
+for one in "$target" "$listen"; do
+  is_private "$one" || die "$one is a public address, and T3 Code is not encrypted. Use a private or VPN address (Tailscale, WireGuard)"
+done
+finish "$PRETTY_NAME, $memory GiB of memory$([ "$listen" = "$target" ] || echo ", reached as $address and listening on $own")"
+
+# --- Swap. Without any, the machine kills a process as soon as the stations together want more memory than there is.
+add_swap() {
+  fallocate -l 8G "$1" && chmod 600 "$1" && mkswap "$1" && mv -n "$1" /swapfile && [ ! -e "$1" ] && swapon /swapfile
+}
+if [ -z "$(swapon --show --noheadings)" ] && [ ! -e /swapfile ]; then
+  begin Swap "adding 8 GiB"
+  # Not every filesystem can hold a swap file, and a small disk is worth more as room for the stations.
+  if [[ ! $(stat -f -c %T /) =~ ^(ext2/ext3|xfs)$ ]] || [ "$(df --output=avail -B1G / | tail -n 1)" -lt 60 ]; then
+    finish "none: needs ext4 or xfs and 60 GiB free"
+  else
+    file=$(mktemp /swapfile.XXXXXX)
+    if add_swap "$file"; then
+      grep -q '^/swapfile ' /etc/fstab || echo '/swapfile none swap sw 0 0' >> /etc/fstab
+      finish "added 8 GiB, in /swapfile"
+    else
+      # Either name can only be the file made here: there was no /swapfile before.
+      rm -f "$file" /swapfile
+      finish "none: swap file refused by this machine"
+    fi
+  fi
+fi
+
+# The image files live outside the pool, and the machine needs room of its own.
+disk() { echo $(($(df --output="$1" -B1 /var/lib | tail -n 1) >> 30)); }
+free=$(disk avail) spare=$(($(disk size) / 5)); spare=$((spare < free / 3 ? spare : free / 3)); spare=$((spare > 15 ? spare : 15)) size=${pool_size:-$((free - spare))GiB}
+if ! incus storage show stations >/dev/null 2>&1; then
+  [[ $size =~ ^[0-9]+GiB$ && ${size%GiB} -ge 25 && ${size%GiB} -le $free ]] ||
+    die "the storage pool needs at least 25 GiB ($free GiB free, $spare GiB reserved for the machine)"
+fi
+
+# --- SSH. sshd stops answering an address after a few failed logins. Behind a VPN or a router that translates addresses,
+# all the laptops share one: a mistake on one of them would lock out the others. Only for a private address, and only
+# where sshd knows about it: version 9.8 or later.
+exempted() { sshd -T 2>/dev/null | sed -n 's/^persourcepenaltyexemptlist //p'; }
+exempt=$(exempted) || true
+if is_private "$client" && [ -n "$exempt" ]; then
+  [ "$exempt" != none ] || exempt=
+  if [[ ,$exempt, != *,$client,* ]]; then
+    begin SSH "exempting $client from lockouts"
+    # The first setting that sshd reads wins, so this file comes early and repeats what was there.
+    dropin=/etc/ssh/sshd_config.d/01-altrove.conf before=$(cat "$dropin" 2>/dev/null) || true
+    echo "PerSourcePenaltyExemptList ${exempt:+$exempt,}$client" > "$dropin"
+    # A wrong line here would lock everybody out at the next restart, and another file can have the last word.
+    if [[ ,$(exempted || true), == *,$client,* ]]; then
+      systemctl try-reload-or-restart ssh
+      finish "$client exempt from lockouts"
+    else
+      if [ -n "$before" ]; then echo "$before" > "$dropin"; else rm "$dropin"; fi
+      finish "unchanged"
+    fi
+  fi
+fi
+
+# --- Packages
+export DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=l
+# A machine that has just started may still be installing its own updates, for minutes. Its own setup with cloud-init can
+# also change what is checked below.
+if command -v cloud-init >/dev/null; then begin Packages "waiting for cloud-init"; timeout 900 cloud-init status --wait || true; fi
+apt() {
+  local try
+  for ((try = 0; try < 120; try++)); do
+    # The option waits for the lock of dpkg, but not for the one of the package lists.
+    apt-get -q -o DPkg::Lock::Timeout=600 "$@" && return
+    tail -n 4 "$log" | grep -q 'Could not get lock' || return 1
+    sleep 5
+  done
+  return 1
+}
+begin Packages "checking"
+# Only what is missing: running this again must not update anything else on the machine.
+missing=()
+for package in ca-certificates curl gnupg jq nftables btrfs-progs openssh-server sudo uuid-runtime python3 zstd; do
+  [ "$(dpkg-query -W -f '${Status}' "$package" 2>/dev/null)" = "install ok installed" ] || missing+=("$package")
+done
+if [ ${#missing[@]} -gt 0 ]; then apt update; apt install -y --no-install-recommends "${missing[@]}"; fi
+finish "$([ ${#missing[@]} = 0 ] && echo "nothing missing" || echo "installed ${missing[*]}")"
+
+begin Incus "waiting"
+# Without an answer, the steps below would take it for a machine without Incus.
+if systemctl cat incus.service >/dev/null 2>&1; then incus admin waitready --timeout 60 || die "Incus is installed but does not answer"; fi
+
+# --- Isolation, before anything can start a station
+# A /24 that no route of this machine touches, so that a VPN or another container network keeps working.
+gateway=$( (incus network get stbr0 ipv4.address 2>/dev/null || true) | cut -d/ -f1)
+if [ -z "$gateway" ]; then
+  gateway=$(ip -4 route show table all | python3 -c '
+import ipaddress as ip, sys
+used = []
+for line in sys.stdin:
+    for word in line.split()[:2]:
+        try: used.append(ip.ip_network(word, strict=False)); break
+        except ValueError: pass
+used = [n for n in used if n.prefixlen > 1]  # a default route, also one that a VPN splits in two
+free = [*(f"10.{n}.0" for n in range(77, 128)), *(f"192.168.{n}" for n in range(200, 251)), *(f"172.31.{n}" for n in range(200, 251))]
+print(next(f"{f}.1" for f in free if not any(ip.ip_network(f"{f}.0/24").overlaps(n) for n in used)))') || die "no free private subnet"
+fi
+begin Network "writing the isolation rules"
+fill() { sed -e "s/@UPLINK@/$uplink/g" -e "s/@GATEWAY@/$gateway/g" "$1"; }
+install -d -m 755 /etc/altrove /etc/systemd/system/{incus,nftables}.service.d
+fill host/altrove.nft > /etc/altrove/altrove.nft
+nft -c -f /etc/altrove/altrove.nft
+install -m 644 host/incus-isolation.conf /etc/systemd/system/incus.service.d/isolation.conf
+install -m 644 host/nftables-isolation.conf /etc/systemd/system/nftables.service.d/altrove.conf
+# The address of a VPN can appear after Incus starts.
+echo 'net.ipv4.ip_nonlocal_bind = 1' > /etc/sysctl.d/90-altrove.conf; sysctl -q -p /etc/sysctl.d/90-altrove.conf
+
+# --- Incus. Docker inside a container needs 6.0.6 or later of the 6.0 series, or 6.19 or later.
+good() { dpkg --compare-versions "$1" ge 6.19 || { dpkg --compare-versions "$1" ge 6.0.6 && dpkg --compare-versions "$1" lt 6.1; }; }
+incus_version=$(incus version 2>/dev/null | awk '/Server version/{print $3}') || true
+if [[ $incus_version =~ ^[0-9] ]] && good "$incus_version"; then
+  begin Incus ""; finish "$incus_version"
+else
+  [[ ! $incus_version =~ ^[0-9] ]] || [ -z "$(incus list --all-projects -f csv -c n)" ] || die "Incus $incus_version is too old and already has instances: update it first"
+  begin Incus "installing from Zabbly"
+  key=4EFC590696CB15B87C73A3AD82CC8797C838DCFD home=$(mktemp -d)
+  curl -fsSL https://pkgs.zabbly.com/key.asc -o "$home/key.asc"
+  # Only the key that is expected: the file could have others too.
+  GNUPGHOME=$home gpg --batch --quiet --import "$home/key.asc" && GNUPGHOME=$home gpg --batch --armor --export "$key" > "$home/zabbly.asc"
+  [ -s "$home/zabbly.asc" ] || die "unexpected key for the Zabbly repository"
+  curl -fsI "https://pkgs.zabbly.com/incus/lts-7.0/dists/$VERSION_CODENAME/InRelease" >/dev/null || die "Zabbly has no Incus for $VERSION_CODENAME"
+  install -D -m 644 "$home/zabbly.asc" /etc/apt/keyrings/zabbly.asc; rm -r "$home"
+  printf 'Enabled: yes\nTypes: deb\nURIs: https://pkgs.zabbly.com/incus/lts-7.0\nSuites: %s\nComponents: main\nArchitectures: %s\nSigned-By: /etc/apt/keyrings/zabbly.asc\n' \
+    "$VERSION_CODENAME" "$arch" > /etc/apt/sources.list.d/zabbly-incus-lts-7.0.sources
+  apt update
+  apt install -y --no-install-recommends incus-base incus-client
+  finish "installed"
+fi
+# The automatic updates of the system leave out the packages of others. One of Incus restarts it, and the stations go on.
+if [ -e /etc/apt/sources.list.d/zabbly-incus-lts-7.0.sources ]; then
+  echo 'Unattended-Upgrade::Origins-Pattern:: "origin=pkgs.zabbly.com,label=incus-lts-7.0";' > /etc/apt/apt.conf.d/52altrove-incus
+fi
+begin Network "isolating the stations"
+systemctl daemon-reload
+nft list table inet altrove >/dev/null 2>&1 && nft -f /etc/altrove/altrove.nft || systemctl restart incus
+incus admin waitready --timeout 60
+nft list table inet altrove >/dev/null || die "the isolation rules are not loaded"
+
+# --- Storage, network, profile
+if ! incus storage show stations >/dev/null 2>&1; then
+  begin Storage "creating the pool"
+  modprobe btrfs || die "this kernel has no btrfs"
+  incus storage create stations btrfs size="$size"
+  finish "up to $size, $free GiB free"
+  begin Network "connecting the stations"
+fi
+incus network show stbr0 >/dev/null 2>&1 || incus network create stbr0 ipv4.address="$gateway/24" ipv4.nat=true ipv6.address=none
+incus profile show station >/dev/null 2>&1 || incus profile create station
+incus profile device get station root pool >/dev/null 2>&1 || incus profile device add station root disk path=/ pool=stations
+incus profile device get station eth0 network >/dev/null 2>&1 ||
+  incus profile device add station eth0 nic network=stbr0 name=eth0 security.port_isolation=true security.mac_filtering=true
+# A station must not answer with the address of another one, nor fill the table of the processes of the machine.
+incus profile device set station eth0 security.ipv4_filtering=true security.ipv6_filtering=true
+incus profile set station limits.processes=20000
+finish "stations isolated, internet only"
+
+# --- Other firewalls of the machine
+if command -v dockerd >/dev/null; then
+  begin Firewall "allowing the stations in Docker"
+  unit=/etc/systemd/system/station-firewall.service
+  # A restart takes the rules away for a moment, under the running stations: only if they change.
+  rules() { grep '^Exec' "$unit" 2>/dev/null || true; }
+  before=$(rules); fill host/station-firewall.service > "$unit"
+  systemctl daemon-reload; systemctl enable station-firewall
+  if [ "$(rules)" = "$before" ]; then systemctl start station-firewall; else systemctl restart station-firewall; fi
+  finish "stations allowed in Docker"
+fi
+if command -v ufw >/dev/null && ufw status | grep -q '^Status: active'; then
+  begin Firewall "allowing the stations in ufw"
+  ufw allow in on stbr0 to any port 53; ufw allow in on stbr0 to any port 67 proto udp
+  ufw route allow in on stbr0 out on "$uplink"
+  finish "stations allowed in ufw"
+  closed=1
+fi
+
+# --- Gate and scripts
+begin Scripts "copying"
+host/install-gate "$node_key" "$station_key" "$address" "$listen"
+finish "updated"
+. /etc/altrove/node.conf
+
+# The stations that exist keep the address and the keys they had. A new address cuts their connections, new keys do not.
+for name in $(incus list -f json | jq -r '.[] | select(.config["user.t3-port"]) | .name'); do
+  old=$(incus config device get "$name" t3 listen) new="tcp:$listen:$(incus config get "$name" user.t3-port)"
+  [ "$old" = "$new" ] || incus config device set "$name" t3 listen="$new"
+  old=$(incus config device get "$name" ssh listen 2>/dev/null) || continue
+  if [ "$(incus list "^$name\$" -f csv -c s)" != RUNNING ]; then
+    say "      $name is off: it gets the keys when you start it. After a change of address, start it and run this again"
+  elif [ "$old" != "tcp:$listen:${old##*:}" ] || ! timeout 10 incus exec "$name" -- cat /keep/ssh/authorized_keys 2>/dev/null | cmp -s - /etc/altrove/mac.pub; then
+    begin "$name" "updating address and keys"
+    if /usr/local/lib/altrove/station ssh "$name" "${old##*:}" /etc/altrove/mac.pub; then finish "address and keys updated"
+    else finish "not updated. It gets the keys at its next start or reset"; fi
+  fi
+done
+
+if incus query /1.0/images/aliases/station-base >/dev/null 2>&1; then
+  # The stations work with the image they have: an update does not wait for a newer one.
+  begin "Base image" ""; systemctl start --no-block altrove-image.service
+  finish "checking for updates in the background"
+else
+  begin "Base image" "building (about 6 minutes)"; started=$SECONDS
+  /usr/local/lib/altrove/image/build
+  finish "built in $(((SECONDS - started + 30) / 60)) minutes"
+fi
+systemctl enable --now altrove-image.timer altrove-rules.timer
+if [ -n "$version" ]; then echo "$version" > $lib/version; else rm -f $lib/version; fi
+# Last, so that an update cut short is still found behind.
+echo "${revision:-unknown}" > /usr/local/lib/altrove/revision
+
+first=$FIRST_T3_PORT last=$((FIRST_T3_PORT + MAX_STATIONS - 1)) first_ssh=$FIRST_SSH_PORT last_ssh=$((FIRST_SSH_PORT + MAX_STATIONS - 1))
+if [ -n "$first_time${closed:-}" ]; then
+  say "
+Ports to reach on $address:
+  22, $first_ssh-$last_ssh   SSH
+  $first-$last       T3 Code (not encrypted, private network or VPN only)${closed:+
+ufw is active and may block them}"
+fi

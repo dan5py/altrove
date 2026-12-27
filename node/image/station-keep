@@ -1,0 +1,67 @@
+#!/bin/bash
+# Runs before any login or user service: puts the kept folders of /keep in place.
+# Everything that is not listed here belongs to the disposable part.
+set -euo pipefail
+U=ubuntu H=/home/ubuntu
+mountpoint -q /keep || { echo "/keep is not mounted" >&2; exit 1; }
+chown $U:$U /keep; mkdir -p /keep/home
+
+# First boot only: T3's runtime lives inside ~/.t3, which the mount below hides.
+if [ ! -e /keep/home/.t3 ]; then
+  rm -rf /keep/home.new /keep/home/.config/systemd/user
+  cp -a /opt/station/seed/. /keep/home.new/
+  mkdir -p /keep/home/.config/systemd
+  mv /keep/home.new/user /keep/home/.config/systemd/user
+  # systemd opens the service log here before T3 can create the folder.
+  install -d -m 700 -o $U -g $U /keep/home.new/.t3/userdata
+  install -d -o $U -g $U /keep/home.new/.t3/userdata/logs
+  # Last, because it says that the first boot is over.
+  mv /keep/home.new/.t3 /keep/home/.t3
+  rm -rf /keep/home.new
+fi
+
+for d in .t3 .claude .codex .gemini .ssh .config/systemd/user .config/antigravity .config/gh .config/glab-cli .config/git .local/share/keyrings; do
+  install -d -o $U -g $U "/keep/home/$d" "$H/$d"
+  mount --bind "/keep/home/$d" "$H/$d"
+done
+# With this file in place git writes the global settings here and not in ~/.gitconfig, which is disposable.
+[ -e $H/.config/git/config ] || install -m 644 -o $U -g $U /dev/null $H/.config/git/config
+chmod 700 $H/.ssh $H/.local/share/keyrings
+chown $U:$U $H/.config $H/.local $H/.local/share /keep/home /keep/home/.config /keep/home/.config/systemd /keep/home/.local /keep/home/.local/share
+
+# Folders that T3 keeps next to its state but that hold code: back to the disposable disk.
+for d in worktrees projects scratch caches; do
+  install -d -o $U -g $U "/var/lib/station/t3/$d" "$H/.t3/$d"
+  mount --bind "/var/lib/station/t3/$d" "$H/.t3/$d"
+done
+
+# Caches of package managers. One that the image already fills, as project images do, stays as it is.
+as_user() { setpriv --reuid=$U --regid=$U --clear-groups "$@"; }
+while read -r name dir; do
+  as_user mkdir -p "/keep/cache/$name" "$H/$dir"
+  [ -n "$(ls -A "$H/$dir")" ] || mount --bind "/keep/cache/$name" "$H/$dir"
+done <<'X'
+npm .npm
+pnpm .local/share/pnpm/store
+yarn .cache/yarn
+yarn-berry .yarn/berry/cache
+bun .bun/install/cache
+pip .cache/pip
+uv .cache/uv
+cargo-registry .cargo/registry
+cargo-git .cargo/git
+go-modules go/pkg/mod
+go-build .cache/go-build
+mise .local/share/mise
+mise-downloads .cache/mise
+playwright .cache/ms-playwright
+X
+
+# sshd host keys, so that known_hosts entries stay valid.
+install -d -m 700 /keep/ssh-host
+# Who may enter through sshd. Written by "station ssh"; empty means nobody.
+install -d -m 755 /keep/ssh
+[ -e /keep/ssh/authorized_keys ] || install -m 644 /dev/null /keep/ssh/authorized_keys
+for t in ed25519 rsa; do
+  [ -e /keep/ssh-host/ssh_host_${t}_key ] || ssh-keygen -q -t $t -N '' -f /keep/ssh-host/ssh_host_${t}_key
+done

@@ -1,0 +1,18 @@
+[Unit]
+Description=Let the stations bridge reach the internet through Docker's FORWARD policy
+# Docker keeps the content of DOCKER-USER across its own restarts, but it must exist first.
+After=docker.service
+Requires=docker.service
+PartOf=docker.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+# Only towards the internet: stations must not reach the Docker networks of this machine.
+ExecStart=/bin/sh -c 'iptables -C DOCKER-USER -i stbr0 -o @UPLINK@ -j ACCEPT 2>/dev/null || iptables -I DOCKER-USER -i stbr0 -o @UPLINK@ -j ACCEPT'
+ExecStart=/bin/sh -c 'iptables -C DOCKER-USER -i @UPLINK@ -o stbr0 -m conntrack --ctstate RELATED,ESTABLISHED -j ACCEPT 2>/dev/null || iptables -I DOCKER-USER -i @UPLINK@ -o stbr0 -m conntrack --ctstate RELATED,ESTABLISHED -j ACCEPT'
+ExecStop=-/usr/sbin/iptables -D DOCKER-USER -i stbr0 -o @UPLINK@ -j ACCEPT
+ExecStop=-/usr/sbin/iptables -D DOCKER-USER -i @UPLINK@ -o stbr0 -m conntrack --ctstate RELATED,ESTABLISHED -j ACCEPT
+
+[Install]
+WantedBy=multi-user.target docker.service

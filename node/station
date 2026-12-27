@@ -1,0 +1,269 @@
+#!/bin/bash
+# Usage: station create NAME PORT [IMAGE] | station reset NAME [--discard] [--image IMAGE] | station status NAME
+#        station ssh NAME PORT [PUBLIC_KEYS_FILE]  opens SSH on that port of the node, for those keys only
+#        station remove NAME   deletes a station without a job. Its kept part stays: create NAME brings it back
+#        station resize NAME MEMORY DISK CPUS   changes its limits at once, 8GiB 40GiB 4. - leaves one as it is
+# For the gate and the image builds:
+#        station job NAME [IMAGE]     gives a station to a job: at once if it is clean and up to date, else after a reset
+#                                     With ONLY_FREE set, not if another job has it
+#        station later NAME [IMAGE]   checks for work now, then resets in the background
+#        station keys NAME            lets in the computers that the node knows
+#        station hold NAME            keeps a free station away from the jobs, until the next reset
+#        station refresh IMAGE        resets the clean stations that use an older version of IMAGE, one at a time
+# create takes the limits MEMORY and DISK from the environment, then from node.conf, then 6GiB and
+# 20GiB. CPUS comes from the environment, then from node.conf, then 4.
+# The kept part is the volume NAME-keep; everything else comes from the image.
+#
+# What the node remembers of a station, in its Incus configuration:
+#   user.station-state     clean, cleaning, used or failed; nothing means used
+#   user.station-held      true if it is used by hand and not by a job. Counts only while the state is used
+#   user.station-error     why it failed
+#   user.station-emptied   true from the stop until the new T3 answers: there is no work left to check
+#   user.station-hostkey   public SSH host key, read at the last reset
+set -euo pipefail
+here=$(dirname "$(readlink -f "$0")") POOL=stations
+[ $EUID = 0 ] || exec sudo --preserve-env=MEMORY,DISK,CPUS,KEPT "$here/station" "$@"
+export HOME=/root
+asked_memory=${MEMORY:-} asked_disk=${DISK:-} asked_cpus=${CPUS:-}
+# Settings of this node. LISTEN_ADDRESS is the address of this machine that the laptops reach, SSH_ADDRESS what they call it.
+[ ! -r /etc/altrove/node.conf ] || . /etc/altrove/node.conf
+listen=${LISTEN_ADDRESS:-${SSH_ADDRESS:?set it in /etc/altrove/node.conf}}
+die() { problem=$*; echo "station: $*" >&2; exit 1; }
+incus() { command incus "$@" </dev/null; }  # incus reads YAML from stdin when it is not a terminal
+api() { curl -fsS --unix-socket /var/lib/incus/unix.socket "http://incus/1.0/$1" "${@:2}"; }
+patch() { jq -nc '{config: ($ARGS.positional | map(capture("(?<key>[^=]+)=(?<value>(.|\n)*)")) | from_entries)}' --args "$@" | api "instances/$name" -X PATCH -d @- >/dev/null; }
+envid() { curl -fsS -m 3 "http://$listen:$1/.well-known/t3/environment" 2>/dev/null | head -c 100000 | jq -r .environmentId 2>/dev/null; }
+wait_t3() {
+  for _ in $(seq 300); do [ -n "$(envid "$1")" ] && return; sleep 0.2; done
+  die "T3 Code does not answer on port $1"
+}
+# The name becomes part of an address: no slashes, no dots in front.
+version() { [[ $1 =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]] && api "images/aliases/$1" 2>/dev/null | jq -r .metadata.target; }
+# Without sshd in the image the Mac would be locked out of the station.
+check_image() {
+  local fingerprint; fingerprint=$(version "$1") || die "Image $1 not found"
+  [ "$(api "images/$fingerprint" | jq -r '.metadata.properties["station.ssh"]')" = 1 ] || die "Image $1 has no SSH access"$'\n'"Rebuild it on the current station-base"
+}
+
+load() {
+  IFS='|' read -r status state held emptied image base port keep < <(api "instances/$name" 2>/dev/null | jq -r '.metadata | .config as $c
+    | [.status, $c["user.station-state"] // "", $c["user.station-held"] // "", $c["user.station-emptied"] // "", $c["user.station-image"] // "",
+       $c["volatile.base_image"] // "", $c["user.t3-port"] // "", .devices.keep.source // ""] | join("|")') || die "Station $name not found"
+  state=${state:-used} image=${image:-station-base}
+  [ "$state" = used ] || held=
+  [ -n "$keep" ] || die "Station $name has no kept volume"
+}
+# One lock per station. A background reset is waited for, at most 60 s in all.
+take() {
+  local end=$((SECONDS + 60))
+  install -d -m 700 /run/altrove; exec 8>"/run/altrove/$name.lock"
+  while :; do
+    flock -w $((end > SECONDS ? end - SECONDS : 0)) 8 || die "Station $name is still resetting"$'\n'"Try again in a minute"
+    load
+    [ -z "${IN_UNIT:-}" ] && [ "$state" = cleaning ] && systemctl -q is-active "altrove-later-$name" || break
+    flock -u 8; [ $SECONDS -lt $end ] || die "Station $name is still resetting"$'\n'"Try again in a minute"; sleep 0.1
+  done
+  # Nobody is at work on it: a restart of the node or of Incus cut the reset short.
+  [ -n "${IN_UNIT:-}" ] || [ "$state" != cleaning ] || state=failed
+}
+
+refuse_held() { [ -z "$held" ] || die "Station $name is on hold"$'\n'"Free it first: altrove done $name"; }
+
+# Dies if the station holds work that exists nowhere else.
+check() {
+  # Only reset has the option, and the gate never passes it.
+  local or_discard=; [ "$cmd" != reset ] || or_discard=", or use --discard"
+  if [ "$status" != Running ]; then
+    [[ $emptied = true && $state =~ ^(cleaning|failed)$ ]] && return
+    die "Station $name is off: unsaved work cannot be checked"$'\n'"Start it first$or_discard"
+  fi
+  # The answer comes from inside the station: limited in time and size, and only the exact word "clean" lets the reset go on.
+  local rc=0 work free=; [[ $state != clean && -z $held ]] || free=1
+  work=$(timeout 180 incus exec "$name" --env KEPT="${KEPT:-}" --env FREE="$free" -- bash -s < "$here/guard.sh" 2>/dev/null | head -c 20000 | tr -d '\0') || rc=$?
+  [ -n "$work" ] || die "Cannot check $name for unsaved work (exit $rc)"$'\n'"Try again$or_discard"
+  [ "$rc $work" = "0 clean" ] || die "Unsaved work on $name"$'\n'"$work"$'\n'"Save it on the station and try again$or_discard"
+}
+
+# The station answers this one, and whoever works in it is root there: limit it in time, size and shape.
+hostkey() {
+  local key
+  key=$(timeout 10 incus exec "$name" -- cat /keep/ssh-host/ssh_host_ed25519_key.pub </dev/null 2>/dev/null | head -c 1000 | tr -d '\0' | cut -d' ' -f1,2) || true
+  [[ $key =~ ^ssh-ed25519\ [A-Za-z0-9+/=]{68}$ ]] && echo "$key" || true
+}
+
+# The keys of the computers that can enter. In one move and only if they are all there: nobody could enter otherwise.
+put_keys() {
+  timeout 30 incus exec "$name" -- sh -c 'umask 022; f=/keep/ssh/authorized_keys; cat > $f.new && [ "$(wc -c < $f.new)" = "$0" ] && mv $f.new $f' \
+    "$(wc -c < "$1" | tr -d ' ')" < "$1" >/dev/null 2>&1 || die "Cannot write the keys in $name"
+}
+
+# Replaces everything but the kept part. The caller has checked the work and holds the lock.
+rebuild() {
+  local target=$1 before='' after out
+  patch user.station-state=cleaning user.station-held= user.station-error=
+  trap 'patch user.station-state=failed "user.station-error=${problem:0:500}"' EXIT
+  problem="unexpected error"
+  if [ "$status" = Running ]; then
+    before=$(envid "$port" || true)
+    # A clean stop lets T3 and the databases of the project close. Many containers can need more than 30 s.
+    incus stop "$name" --timeout 90 2>/dev/null || out=$(incus stop "$name" --force 2>&1) || die "Stop failed: $out"
+  fi
+  # From here a restart of the node must not start the half-made station, and there is no work left to check.
+  patch user.station-emptied=true boot.autostart=false
+  out=$(incus rebuild "$target" "$name" 2>&1) || die "Rebuild failed: $out"
+  out=$(incus start "$name" 2>&1) || die "Start failed: $out"
+  # From here agents can work in it, and it is whole: a restart of the node must bring it back.
+  wait_t3 "$port"; patch user.station-emptied= boot.autostart=true
+  # Another computer can have been added or removed while it was off. After an error the keys of before are still there.
+  if [ -s /etc/altrove/mac.pub ] && incus config device get "$name" ssh listen >/dev/null 2>&1; then (put_keys /etc/altrove/mac.pub) || true; fi
+  after=$(envid "$port")
+  [ -z "$before" ] || [ "$before" = "$after" ] || die "Environment ID changed: $before to $after"
+  # Nobody waits for a background reset: bring the caches back under their limit, and read the disk once, so that the
+  # check of the next job is fast.
+  if [ "$cmd" != job ]; then timeout 300 incus exec "$name" -- station-trim-caches "${CACHE_LIMIT_GIB:-10}" </dev/null >&2 || true; fi
+  if [ -n "${IN_UNIT:-}" ]; then status=Running; (check) >/dev/null 2>&1 || true; fi
+  patch user.station-state=clean user.station-image="$target" user.station-hostkey="$(hostkey)"
+  trap - EXIT
+}
+
+usage="usage: station create NAME PORT [IMAGE] | reset NAME [--discard] [--image IMAGE] | remove NAME | resize NAME MEMORY DISK CPUS | status NAME | ssh NAME PORT [PUBLIC_KEYS_FILE]"
+cmd=${1:-} name=${2:-}
+# refresh takes the name of an image, which version() checks.
+[[ $cmd = refresh || $name =~ ^[a-z][a-z0-9-]*$ ]] || die "$usage"
+case $cmd in
+create)
+  port=${3:?port missing} image=${4:-station-base} new= made=
+  case $name in altrove-*) die "Name $name is reserved for image builds" ;; esac
+  check_image "$image"
+  install -d -m 700 /run/altrove; exec 8>"/run/altrove/$name.lock"; flock -w 60 8 || die "Station $name is busy"
+  # An existing volume is reused: this is also how a station whose container was deleted comes back.
+  # A half-made station holds nothing: take it away, but not a kept part that was there before.
+  trap '[ -z "$made" ] || incus delete -f "$name"; [ -z "$new" ] || incus storage volume delete $POOL "$name-keep"' EXIT
+  if ! incus storage volume show $POOL "$name-keep" >/dev/null 2>&1; then
+    # With a limit, or one station could fill the disk of all.
+    incus storage volume create $POOL "$name-keep" size="${KEPT_DISK:-60GiB}" user.machine-uuid="$(uuidgen)" >/dev/null; new=1
+  fi
+  incus init "$image" "$name" -p station -d root,size="${asked_disk:-${DISK:-20GiB}}" \
+    -c security.nesting=true -c limits.cpu="${asked_cpus:-${CPUS:-4}}" -c limits.memory="${asked_memory:-${MEMORY:-6GiB}}" -c boot.autostart=true \
+    -c user.t3-port="$port" -c user.station-image="$image" -c user.station-state=cleaning \
+    -c environment.container_uuid="$(incus storage volume get $POOL "$name-keep" user.machine-uuid)" >/dev/null
+  made=1
+  incus config device add "$name" keep disk pool=$POOL source="$name-keep" path=/keep >/dev/null
+  incus config device add "$name" t3 proxy listen="tcp:$listen:$port" connect=tcp:127.0.0.1:3774 >/dev/null
+  incus start "$name"; wait_t3 "$port"
+  key=$(hostkey); [ -n "$key" ] || die "Station $name has no SSH host key"
+  patch user.station-state=clean user.station-hostkey="$key"
+  trap - EXIT
+  echo "$name ready on port $port"
+  ;;
+reset)
+  discard= target=; shift 2
+  while [ $# -gt 0 ]; do
+    case $1 in --discard) discard=1; shift ;; --image) target=${2:?image missing}; shift 2 ;; *) die "$usage" ;; esac
+  done
+  take; target=${target:-$image}
+  check_image "$target"
+  # For refresh: under the lock, because a job may have taken the station in the meantime.
+  [ -z "${ONLY_IF_OLDER:-}" ] || [[ $state = clean && $image = "$target" && $base != "$ONLY_IF_OLDER" ]] || exit 0
+  [ -n "$discard" ] || check
+  t0=$SECONDS
+  rebuild "$target"
+  echo "$name reset in $((SECONDS - t0)) s"
+  ;;
+job | later)
+  take; target=${3:-$image}
+  [ "$cmd" = later ] || refuse_held
+  # Two computers can have seen it free at the same moment.
+  [ -z "${ONLY_FREE:-}" ] || [ "$state" != used ] || die "Station $name was just taken by another computer"
+  [[ $target =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]] || die "Invalid image name: $target"
+  # Before anything else, because an image that no job uses for a while is deleted: see image/build-kept.
+  [ "$cmd" = later ] || [ ! -d "/var/lib/altrove/recipes/$target" ] || touch "/var/lib/altrove/recipes/$target/used"
+  # With work declared in KEPT there is something to remove, whatever the state says.
+  if [[ $cmd = job && -z ${KEPT:-} && $state = clean && $status = Running && $target = "$image" && $(version "$target") = "$base" ]]; then
+    check
+  else
+    check_image "$target"; check
+    if [ "$cmd" = later ]; then
+      patch user.station-state=cleaning user.station-error=
+      # The unit waits for the lock that this process holds until it exits.
+      systemd-run --quiet --collect --unit="altrove-later-$name" --setenv=IN_UNIT=1 --setenv=HOME=/root \
+        "$here/station" reset "$name" --discard --image "$target" || { patch user.station-state="$state"; die "Cannot start the reset of $name"; }
+    else rebuild "$target"; fi
+  fi
+  [ "$cmd" = later ] || patch user.station-state=used user.station-held=
+  ;;
+hold)
+  take
+  # One that is used and not on hold has a job, maybe of another computer. What is in the station does not matter.
+  [[ $state = clean || -n $held ]] || die "Station $name is not free (state: $state)"
+  patch user.station-state=used user.station-held=true
+  ;;
+keys)
+  take; [ ! -s /etc/altrove/mac.pub ] || put_keys /etc/altrove/mac.pub
+  ;;
+remove)
+  take; refuse_held
+  # The job can belong to another computer, which still exchanges work with it.
+  [[ $state =~ ^(clean|failed)$ ]] || die "Station $name is not free (state: $state)"$'\n'"End its job first, from the computer that started it"
+  check
+  # A clean stop, because the state of T3 is in the kept part.
+  [ "$status" != Running ] || incus stop "$name" --timeout 90 2>/dev/null || incus stop "$name" --force
+  incus delete "$name"
+  echo "$name removed, its kept part stays in the volume $keep"
+  ;;
+resize)
+  memory=${3:?memory missing} disk=${4:?disk missing} cpus=${5:?cpus missing}
+  take
+  bytes() { numfmt --from=iec-i --suffix=B "$1" 2>/dev/null | tr -d B; }
+  if [ "$memory" != - ]; then
+    # Linux kills processes to get under a lower limit at once: that could be the agent, or a database of the job.
+    old=$(incus config get "$name" limits.memory)
+    [ "$state" = clean ] || { [ -n "$old" ] && [ "$(bytes "$memory")" -ge "$(bytes "$old")" ]; } ||
+      die "Station $name is not free: its memory can only be increased"$'\n'"Free it first: altrove done $name"
+  fi
+  if [ "$disk" != - ]; then
+    used=$(api "instances/$name/state" | jq -r '.metadata.disk.root.usage')
+    [[ $used =~ ^[1-9][0-9]*$ ]] || die "Disk usage of $name unknown"$'\n'"Start the station and try again"
+    # With no room left the services of the station stop working.
+    [ "$(bytes "$disk")" -ge $((used + 2 * 1024 ** 3)) ] || die "Disk too small: $name uses $((used / 1024 ** 3)) GiB and needs 2 GiB more"
+  fi
+  # The disk first, because it is the one that can fail.
+  [ "$disk" = - ] || incus config device set "$name" root size="$disk"
+  [ "$memory" = - ] || incus config set "$name" limits.memory="$memory"
+  [ "$cpus" = - ] || incus config set "$name" limits.cpu="$cpus"
+  ;;
+refresh)
+  target=$name new=$(version "$target") || die "Image $target not found"
+  old=$(api 'instances?recursion=1' | jq -r --arg image "$target" --arg new "$new" '.metadata[] | select(.status == "Running" and
+    .config["user.station-state"] == "clean" and .config["user.station-image"] == $image and .config["volatile.base_image"] != $new) | .name')
+  [ -n "$old" ] || exit 0
+  # The first copy of a new image takes much longer: make it now, while no station is locked.
+  incus init "$target" "station-warm-$$" -p station >/dev/null; incus delete "station-warm-$$"
+  for station in $old; do ONLY_IF_OLDER=$new "$here/station" reset "$station" --image "$target" || echo "$station left as it is" >&2; done
+  ;;
+ssh)
+  p=${3:?port missing} key=${4:-}
+  take
+  # Without a file the port opens but the keys already in the kept part stay as they are: at first, none.
+  if [ -n "$key" ]; then
+    grep -q 'PRIVATE KEY' "$key" && die "$key is a private key"
+    ssh-keygen -lf "$key" >/dev/null || die "$key must hold public keys"
+    put_keys "$key"
+  fi
+  # Only if it changes, because it cuts the open connections, also the ones of the other computers.
+  if [ "$(incus config device get "$name" ssh listen 2>/dev/null)" != "tcp:$listen:$p" ]; then
+    incus config device remove "$name" ssh >/dev/null 2>&1 || true
+    incus config device add "$name" ssh proxy listen="tcp:$listen:$p" connect=tcp:127.0.0.1:22 >/dev/null
+  fi
+  patch user.station-hostkey="$(hostkey)"
+  echo "$name ssh on $SSH_ADDRESS:$p, authorized keys: $(timeout 10 incus exec "$name" -- grep -c . /keep/ssh/authorized_keys </dev/null 2>/dev/null | head -c 100 | tr -dc '[:print:]' || true)"
+  echo "host key: $(timeout 10 incus exec "$name" -- ssh-keygen -lf /keep/ssh-host/ssh_host_ed25519_key.pub </dev/null 2>/dev/null | head -c 1000 | tr -dc '[:print:]' || true)"
+  ;;
+status)
+  load
+  incus list "^$name\$" -c nsMD4
+  echo "$state, T3: $(envid "$port" || echo 'not answering') on port $port"
+  incus storage volume info $POOL "$name-keep" | grep -i usage || true
+  ;;
+*) die "$usage" ;;
+esac

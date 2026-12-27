@@ -1,0 +1,11 @@
+[Unit]
+Description=Load the rules that isolate the stations, if they are gone
+# Other firewalls take away every rule when they start again, such as nftables.service of Debian.
+After=incus.service
+
+[Service]
+Type=oneshot
+ExecStart=/bin/sh -c 'nft list table inet altrove >/dev/null 2>&1 || { echo "the rules that isolate the stations were gone: loading them again" >&2; nft -f /etc/altrove/altrove.nft; }'
+# Without a line in the journal at every run.
+LogLevelMax=warning
+SyslogLevel=warning

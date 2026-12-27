@@ -1,0 +1,12 @@
+[Unit]
+Description=Rebuild station-base, and the project images made from it, if something in them has a newer version
+Wants=network-online.target
+After=network-online.target incus.service
+
+[Service]
+Type=oneshot
+# A failed build leaves the image of before in place. The log is in the journal of this unit.
+# The "-" is for the project images: one that failed is tried again also on a night when station-base cannot be built.
+ExecStart=-/usr/local/lib/altrove/image/build --if-changed
+ExecStart=/usr/local/lib/altrove/image/build-kept
+TimeoutStartSec=2h

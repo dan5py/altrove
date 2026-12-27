@@ -1,0 +1,37 @@
+#!/bin/bash
+# Usage: image/keep-recipe IMAGE ID [--wait] < TAR
+# Keeps on this node what a project image is made from, and builds the image: in the background, or before it answers with
+# --wait. From then on the nightly check rebuilds it when station-base changes, until no job uses it for a month.
+# TAR has project/, the files of the project, and options, with one KEY=VALUE per line:
+#   RECIPE   folder of the project with setup.sh, which build-project runs
+#   COMMIT   what the project is at
+#   MEMORY, DISK, SCAN_ALLOW   see build-project
+# ID says which version of the recipe this is. The gate reports it.
+set -euo pipefail
+[ $EUID = 0 ] || exec sudo "$(readlink -f "$0")" "$@"
+image=${1:?image} id=${2:?id} block=--no-block recipes=/var/lib/altrove/recipes
+die() { echo "keep-recipe: $*" >&2; exit 1; }
+[[ $image =~ ^project-[a-z0-9-]{1,60}$ && $id =~ ^[0-9a-f]{8,64}$ ]] || die "bad image or id"
+[ "${3:-}" != --wait ] || block=
+
+install -d -m 700 /run/altrove "$recipes"
+new=$(mktemp -d "$recipes/.new.XXXXXX"); trap 'rm -rf "$new"' EXIT
+tar -xf - --no-same-owner -C "$new"
+[ -f "$new/options" ] && [ ! -L "$new/options" ] && [ -d "$new/project" ] && [ ! -L "$new/project" ] || die "not a recipe"
+# Nothing else of the archive counts: a link with the name of a file below would make root write somewhere else.
+find "$new" -mindepth 1 -maxdepth 1 ! -name options ! -name project -exec rm -rf {} +
+echo "$id" > "$new/id"
+# Until build-kept takes it away, so that a build that was cut short does not look like a success.
+touch "$new/pending" "$new/used"
+
+# build-kept copies a recipe under this lock, so it never sees half of one.
+exec 7>/run/altrove/.recipes.lock; flock 7
+rm -rf "${recipes:?}/$image"; mv "$new" "$recipes/$image"
+exec 7>&-
+
+systemctl reset-failed "altrove-project@$image.service" 2>/dev/null || true
+systemctl start $block "altrove-project@$image.service" </dev/null || {
+  echo "The end of its log:" >&2
+  journalctl -u "altrove-project@$image.service" -n 40 -o cat --no-pager | grep -v 'pam_unix(sudo\|COMMAND=\|^altrove-project@' | tail -n 15 >&2
+  exit 1
+}

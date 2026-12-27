@@ -1,0 +1,14 @@
+# How GitHub groups the merged pull requests in the notes of a release. The labels are the ones that every repository on
+# GitHub starts with, except `breaking`.
+changelog:
+  categories:
+    - title: Breaking changes
+      labels: [breaking]
+    - title: New
+      labels: [enhancement]
+    - title: Fixes
+      labels: [bug]
+    - title: Documentation
+      labels: [documentation]
+    - title: Other changes
+      labels: ['*']

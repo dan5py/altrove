@@ -1,0 +1,41 @@
+name: Bug report
+description: Something does not work as the documentation says
+labels: [bug]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: What happens
+      description: Include the command, what it printed and what you expected.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      placeholder: |
+        1. altrove job feat/search
+        2. ...
+    validations:
+      required: true
+  - type: textarea
+    id: doctor
+    attributes:
+      label: Output of altrove doctor
+      description: It has the version of Altrove. If it cannot run, say why, and what `altrove --version` prints. Remove the names and addresses that you don't want to publish.
+      render: text
+    validations:
+      required: true
+  - type: input
+    id: system
+    attributes:
+      label: Your computer and the node
+      placeholder: macOS 27 with T3 Code 0.1.19, node with Ubuntu 24.04 on amd64
+    validations:
+      required: true
+  - type: textarea
+    id: log
+    attributes:
+      label: Log
+      description: For a sync problem, the output of `altrove log`. For the installation of a node, the end of /var/log/altrove-install.log on it.
+      render: text

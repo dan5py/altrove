@@ -1,0 +1,9 @@
+[Unit]
+Description=Build the project image %i from the recipe kept on this node
+Wants=network-online.target
+After=network-online.target incus.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/lib/altrove/image/build-kept %i
+TimeoutStartSec=2h

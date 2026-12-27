@@ -1,0 +1,35 @@
+#!/bin/bash
+# Usage: image/build-project IMAGE PROJECT RECIPE   Called by build-kept, as root.
+# Copies the folder PROJECT to /opt/station/project in a clean copy of station-base, runs RECIPE/setup.sh there as the
+# normal user, and saves the result as IMAGE. RECIPE is a folder inside PROJECT. Optional variables:
+#   MEMORY, DISK   limits of the builder, such as 8GiB
+#   SCAN_ALLOW     regular expression for the lines of scan-secrets to accept, such as keys generated for tests: "kind: /path"
+#   COMMIT         what the project is at, for the jobs to know whether to send it again
+#   KEEP_FAILED    set it to keep the builder when a step fails
+# The project can come from anybody: nothing of it runs or is read as a script outside the builder. The builder has no
+# /keep, so keys, logins and T3 state cannot end up in the image.
+set -euo pipefail
+IMAGE=${1:?image} PROJECT=${2:?project} RECIPE=${3:?recipe} B=altrove-build-project
+here=$(dirname "$(readlink -f "$0")")
+export HOME=/root
+incus() { command incus "$@" </dev/null; }
+[ -n "${KEEP_FAILED:-}" ] || trap 'incus delete -f $B 2>/dev/null || true' EXIT
+incus delete -f $B 2>/dev/null || true
+incus launch station-base $B -p station -c security.nesting=true -c limits.cpu=4 -c limits.memory="${MEMORY:-6GiB}" -d root,size="${DISK:-20GiB}"
+for _ in $(seq 60); do incus exec $B -- timeout 3 bash -c '</dev/tcp/github.com/443' 2>/dev/null && break; sleep 1; done
+incus exec $B -- install -d -o ubuntu -g ubuntu /opt/station/project
+tar -C "$PROJECT" -c . | command incus exec $B -- sudo -u ubuntu tar -C /opt/station/project -x
+# build-kept has checked the characters of RECIPE. As an argument it would get lost: the shell of `sudo -i` expands `$1`.
+incus exec $B -- sudo -iu ubuntu bash -c "cd /opt/station/project && exec bash $RECIPE/setup.sh"
+incus exec $B --env COMMIT="${COMMIT:-}" -- sh -c 'printf "%s\n" "$COMMIT" > /opt/station/commit'
+# Hashes and names of the .env files that come with the image, so that a reset stops only for new or changed ones.
+incus exec $B -- bash -c 'find /home/ubuntu -name node_modules -prune -o -name ".env*" -type f -print0 | while IFS= read -r -d "" f; do
+  echo "$(sha256sum < "$f" | cut -d" " -f1) $(basename "$f")"; done > /opt/station/env-manifest'
+incus exec $B -- bash -c 'cd /home/ubuntu; rm -rf .claude* .codex .gemini .ssh .config/gh .bash_history .npm; apt-get clean; rm -rf /var/lib/apt/lists/* /tmp/* /etc/ssh/ssh_host_*
+  : > /etc/machine-id; journalctl --rotate -q; journalctl --vacuum-time=1s -q'
+command incus exec $B --env SCAN_ALLOW="${SCAN_ALLOW:-}" -- bash -s < "$here/scan-secrets" || {
+  trap - EXIT; incus stop "$B" --timeout 30 || incus stop "$B" --force || true
+  echo "build-project: secrets found, image not published. Container $B is left for inspection" >&2; exit 1; }
+incus stop $B
+"$here/publish" $B "$IMAGE"
+incus delete -f $B   # also with KEEP_FAILED

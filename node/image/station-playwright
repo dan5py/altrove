@@ -1,0 +1,7 @@
+# Lets the browsers downloaded by Playwright use Chromium's own sandbox.
+abi <abi/4.0>,
+include <tunables/global>
+
+profile station-playwright /**/ms-playwright/*/*/{chrome,chrome-headless-shell,headless_shell} flags=(unconfined) {
+  userns,
+}

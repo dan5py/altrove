@@ -1,0 +1,31 @@
+#!/usr/sbin/nft -f
+# Confines the stations to the internet. A drop here is final, whatever Docker or Incus accept.
+# The published T3 port does not cross the bridge: Incus opens that connection inside the station.
+table inet altrove
+delete table inet altrove
+table inet altrove {
+	set private4 {
+		type ipv4_addr
+		flags interval
+		# Includes 100.64.0.0/10, used by Tailscale.
+		elements = { 0.0.0.0/8, 10.0.0.0/8, 100.64.0.0/10, 127.0.0.0/8, 169.254.0.0/16, 172.16.0.0/12, 192.0.0.0/24, 192.168.0.0/16, 198.18.0.0/15, 224.0.0.0/3 }
+	}
+	chain input {
+		type filter hook input priority filter - 20; policy accept;
+		iifname != "stbr0" accept
+		# Also for connections that are open: one could date from a moment without these rules.
+		ip daddr @GATEWAY@ meta l4proto { tcp, udp } th dport 53 accept
+		ip daddr { @GATEWAY@, 255.255.255.255 } udp dport 67 accept
+		counter reject with icmpx admin-prohibited
+	}
+	chain forward {
+		type filter hook forward priority filter - 20; policy accept;
+		oifname "stbr0" ct state established,related accept
+		oifname "stbr0" counter drop
+		iifname != "stbr0" accept
+		# The stations have no IPv6, and the list of private addresses below does not know it.
+		meta nfproto ipv6 counter reject with icmpx admin-prohibited
+		oifname != "@UPLINK@" counter reject with icmpx admin-prohibited
+		ip daddr @private4 counter reject with icmpx admin-prohibited
+	}
+}

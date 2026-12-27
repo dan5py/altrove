@@ -1,0 +1,170 @@
+#!/bin/bash
+# The only thing the Mac can run on a node, through an SSH key with this as its forced command.
+#   status | start NAME | stop NAME
+#   create NAME [IMAGE [MEMORY [DISK [CPUS]]]]           can be repeated: it finishes, or describes, the station
+#   reset NAME [IMAGE] [FOLDER SNAPSHOT HEADS]...        start of a job: answers when the station is ready for it
+#   reset NAME IMAGE free                                the same, but only if no other job has it
+#   reset NAME IMAGE later [FOLDER SNAPSHOT HEADS]...    end of a job: checks for work, answers, resets in the background
+#   hold NAME                                            keeps a free station away from the jobs, until a reset with later
+#   remove NAME                                          deletes a free station, but not its kept part. Answers null
+#   resize NAME MEMORY DISK CPUS                         changes the limits of a station. - leaves one as it is
+#   image NAME ID [wait] < TAR                           makes a project image: see image/keep-recipe. Answers null
+# IMAGE can be - for the current one, or for the default in create. MEMORY and DISK are in GiB. In create, - is the
+# default of the node, also for CPUS. FOLDER, SNAPSHOT and HEADS describe a repository whose work the Mac already
+# holds: see guard.sh.
+# It never discards work: that takes `station reset --discard` on the node.
+# Installed owned by root, with the station script, in /usr/local/lib/altrove. Prints JSON.
+set -euo pipefail
+export LC_ALL=C PATH=/usr/sbin:/usr/bin:/sbin:/bin HOME=/root   # the caller can send LC_*
+here=$(dirname "$(readlink -f "$0")")
+. /etc/altrove/node.conf   # SSH_ADDRESS, FIRST_T3_PORT, FIRST_SSH_PORT, MAX_STATIONS
+api() { curl -fsS --unix-socket /var/lib/incus/unix.socket "http://incus/1.0/$1"; }
+die() { jq -nc --arg e "$*" '{error: $e}'; exit 1; }
+
+[[ ${SSH_ORIGINAL_COMMAND:-} != *$'\n'* ]] || die "Unexpected characters in the command"
+read -r -a words <<<"${SSH_ORIGINAL_COMMAND:-}"
+verb=${words[0]:-} name=${words[1]:-}
+for word in "${words[@]}"; do [[ $word =~ ^[A-Za-z0-9./_-]{1,200}$ ]] || die "Unexpected characters in the command"; done
+[[ $verb =~ ^(status|image)$ || $name =~ ^[a-z][a-z0-9-]{0,30}$ ]] || die "Invalid station name: start with a lowercase letter, then at most 30 lowercase letters, digits and -"
+
+api instances >/dev/null || die "Incus does not answer on the node"
+
+# "cleaning" with nobody working on it means that the work was cut short, by a crash or a restart of the node.
+interrupted() {
+  systemctl -q is-active "altrove-later-$1" && return 1
+  ( exec 7>"/run/altrove/$1.lock" && flock -n 7 ) 2>/dev/null || [ ! -d /run/altrove ] || return 1
+  [ "$(api "instances/$1" | jq -r '.metadata.config["user.station-state"]')" = cleaning ]
+}
+describe() {
+  local all one dead=
+  all=$(api 'instances?recursion=1')
+  for one in $(jq -r '.metadata[] | select(.config["user.station-state"] == "cleaning") | .name' <<<"$all"); do
+    ! interrupted "$one" || dead+=" $one"
+  done
+  jq -c --arg address "$SSH_ADDRESS" --arg only "$1" --arg dead "$dead" '($dead | split(" ")) as $dead | [.metadata[]
+    | select(.config["user.t3-port"] and ($only == "" or .name == $only))
+    | (.config["user.station-state"] // "" | if . == "" then "used" else . end) as $state | (.name | IN($dead[])) as $cut
+    | {name, running: (.status == "Running"), image: .config["user.station-image"], address: $address,
+       t3Port: (.config["user.t3-port"] | tonumber),
+       sshPort: ((.devices.ssh.listen // "") | split(":") | last // "" | if . == "" then null else tonumber end),
+       cpus: .config["limits.cpu"], memory: .config["limits.memory"], disk: .devices.root.size,
+       state: (if $cut then "failed" else $state end),
+       held: ($state == "used" and .config["user.station-held"] == "true")}
+      + (if $cut then {reason: "the reset was cut short"} elif $state == "failed" then {reason: .config["user.station-error"]} else {} end)
+      + (if $only == "" then {} else {hostKey: (.config["user.station-hostkey"] // "")} end)]' <<<"$all"
+}
+
+# The recipes of project images that the node keeps, and whether each has become an image.
+recipes() {
+  local recipe image state units
+  for recipe in /var/lib/altrove/recipes/*/; do
+    [ -f "$recipe/id" ] || continue
+    image=$(basename "$recipe") state=built
+    if [ -e "$recipe/pending" ]; then
+      state=failed
+      # It fails if either is off, whatever it prints.
+      units=$(systemctl is-active "altrove-project@$image.service" altrove-image.service) || true
+      [[ $units != *activating* ]] || state=building
+    fi
+    jq -nc --arg image "$image" --arg id "$(cat "$recipe/id")" --arg state "$state" '{image: $image, id: $id, state: $state}'
+  done | jq -sc .
+}
+
+# Of the last build of station-base, which leaves the file only if it failed or was cut short.
+base_image() {
+  if [ ! -e /var/lib/altrove/station-base.pending ]; then echo built
+  elif [ "$(systemctl is-active altrove-image.service)" = activating ]; then echo building
+  else echo failed; fi
+}
+
+# Debian writes the file only with unattended-upgrades. Without it, a kernel that came after the start says the same.
+needs_restart() {
+  [ -e /run/reboot-required ] || [ -n "$(find /boot -name 'vmlinuz-*' -newerct "@$(awk '/^btime/{print $2}' /proc/stat)")" ]
+}
+
+# What the scripts say is dropped, or becomes the error if they fail, so that stdout stays one JSON value.
+run() { problem=$("$here/station" "$@" 2>&1 >/dev/null) || die "${problem#station: }"; }
+# Ports are chosen by one create at a time, and start and stop wait for a reset of the same station.
+lock() { install -d -m 700 /run/altrove; exec 9>"/run/altrove/$1.lock"; flock -w 60 9 || die "Another command is still running${name:+ on $name}"; }
+check_limits() { local limit; for limit; do [[ $limit =~ ^(-|[1-9][0-9]{0,4})$ ]] || die "Invalid limit: $limit"; done; }
+exists() { [[ $(describe "$name") != "[]" ]] || die "Station $name not found"; }
+
+case $verb in
+status)
+  images=$(api 'images/aliases?recursion=1' | jq -c '[.metadata[].name | select(test("-(previous|new)$") | not)]')
+  jq -nc --argjson stations "$(describe "")" --argjson images "$images" --argjson recipes "$(recipes)" \
+    --arg revision "$(cat "$here/revision" 2>/dev/null)" --arg version "$(cat "$here/version" 2>/dev/null)" --argjson restart "$(needs_restart && echo true || echo false)" \
+    --arg base "$(base_image)" --argjson isolated "$(nft list table inet altrove >/dev/null 2>&1 && echo true || echo false)" \
+    --argjson used "$(api storage-pools/stations/resources | jq '.metadata.space | (100 * .used / .total | floor)')" \
+    '{stations: $stations, images: $images, recipes: $recipes, baseImage: $base, revision: $revision, version: $version, needsRestart: $restart, isolated: $isolated, diskUsed: $used}'
+  exit
+  ;;
+create)
+  image=${words[2]:--} memory=${words[3]:--} disk=${words[4]:--} cpus=${words[5]:--}
+  check_limits "$memory" "$disk" "$cpus"
+  # The station script reads the limits from the environment. One that is not exported keeps its default.
+  if [[ $image = - ]]; then image=; fi
+  if [[ $memory = - ]]; then memory=; else export MEMORY=${memory}GiB; fi
+  if [[ $disk = - ]]; then disk=; else export DISK=${disk}GiB; fi
+  if [[ $cpus = - ]]; then cpus=; else export CPUS=$cpus; fi
+  lock .create
+  stations=$(describe "")
+  # The answer to an earlier create can have been lost, or the station cut off before it had SSH.
+  read -r port ssh_port old old_memory old_disk old_cpus <<<"$(jq -r --arg name "$name" '.[] | select(.name == $name)
+    | "\(.t3Port) \(.sshPort) \(.image) \(.memory) \(.disk) \(.cpus)"' <<<"$stations")"
+  if [ -n "$port" ]; then
+    [[ ${image:-$old} = "$old" ]] || die "Station $name already exists, with image $old"
+    [[ ${memory:+${memory}GiB} = "${memory:+$old_memory}" && ${disk:+${disk}GiB} = "${disk:+$old_disk}" && $cpus = "${cpus:+$old_cpus}" ]] ||
+      die "Station $name already exists with other limits"$'\n'"Change them with altrove resize $name"
+    i=$((port - FIRST_T3_PORT))
+  else
+    ssh_port=null taken=$(jq -r '.[].t3Port' <<<"$stations")
+    for ((i = 0; i < MAX_STATIONS; i++)); do grep -qx "$((FIRST_T3_PORT + i))" <<<"$taken" || break; done
+    ((i < MAX_STATIONS)) || die "Node is full ($MAX_STATIONS stations)"$'\n'"Remove one, or raise MAX_STATIONS in /etc/altrove/node.conf"
+    run create "$name" "$((FIRST_T3_PORT + i))" "${image:-station-base}"
+  fi
+  [ "$ssh_port" != null ] || run ssh "$name" "$((FIRST_SSH_PORT + i))" /etc/altrove/mac.pub
+  ;;
+reset)
+  image=${words[2]:--} how=job first=3
+  if [[ $image = - ]]; then image=; fi
+  if [[ ${words[3]:-} = later ]]; then how=later first=4; fi
+  if [[ ${words[3]:-} = free ]]; then export ONLY_FREE=1; first=4; fi
+  ((${#words[@]} <= first + 150)) || die "Too many repos: 50 at most"
+  KEPT=
+  for ((i = first; i < ${#words[@]}; i += 3)); do
+    [[ ${words[i]} == /* && ${words[i + 1]:-} =~ ^[0-9a-f]{40}$ && ${words[i + 2]:-} =~ ^[0-9a-f]{64}$ ]] || die "Invalid snapshot in the command"
+    KEPT+="${words[*]:i:3}"$'\n'
+  done
+  export KEPT
+  run "$how" "$name" ${image:+"$image"}
+  ;;
+hold) run hold "$name" ;;
+remove) run remove "$name" ;;
+image)
+  [[ ${words[3]:-} =~ ^(wait)?$ ]] || die "Invalid command for an image"
+  problem=$("$here/image/keep-recipe" "$name" "${words[2]:-}" ${words[3]:+--wait} 2>&1 >/dev/null) || die "${problem#keep-recipe: }"
+  echo null
+  exit
+  ;;
+resize)
+  memory=${words[2]:--} disk=${words[3]:--} cpus=${words[4]:--}
+  check_limits "$memory" "$disk" "$cpus"
+  if [[ $memory != - ]]; then memory+=GiB; fi
+  if [[ $disk != - ]]; then disk+=GiB; fi
+  run resize "$name" "$memory" "$disk" "$cpus"
+  ;;
+start | stop)
+  exists; lock "$name"
+  [[ $verb = stop || $(api "instances/$name" | jq -r '.metadata.config["user.station-emptied"]') != true ]] || die "Last reset of $name did not finish"$'\n'"The next job on it retries"
+  options=()
+  # Without a limit a station that ignores the request would hold the lock forever.
+  if [[ $verb = stop ]]; then options=(--timeout 90); fi
+  problem=$(incus "$verb" "$name" "${options[@]}" 2>&1 </dev/null) || die "$problem"
+  # The station script takes the same lock.
+  if [[ $verb = start ]]; then exec 9>&-; run keys "$name"; fi
+  ;;
+*) die "Unknown command: ${verb:-none}. Update the node or this machine" ;;
+esac
+exec 9>&-   # so that a reset cut short earlier does not look as if it were going on
+describe "$name" | jq -c '.[0]'

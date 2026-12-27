@@ -1,0 +1,13 @@
+[Unit]
+Description=Mount the kept part of the station
+DefaultDependencies=no
+After=local-fs.target
+Before=sysinit.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/local/sbin/station-keep
+
+[Install]
+WantedBy=sysinit.target

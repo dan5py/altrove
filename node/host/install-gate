@@ -1,0 +1,67 @@
+#!/bin/bash
+# Called by ../install, as root: host/install-gate NODE_KEY.pub STATION_KEY.pub ADDRESS [LISTEN_ADDRESS]
+# Installs the gate, the scripts and the nightly image build in /usr/local/lib/altrove. NODE_KEY may only run the gate.
+# STATION_KEY is let into the stations. Both are added to the ones of the other computers, which stay. ADDRESS is what the gate tells the laptops, LISTEN_ADDRESS
+# the address of this machine to listen on, if different. Safe to run again: other settings in node.conf stay as they are.
+set -euo pipefail
+node_key=$(realpath -e "${1:?}") station_key=$(realpath -e "${2:?}") address=${3:?} listen=${4:-$3}
+cd "$(dirname "$(readlink -f "$0")")/.."
+lib=/usr/local/lib/altrove user=altrove-gate conf=/etc/altrove/node.conf
+die() { echo "install-gate: $*" >&2; exit 1; }
+# Exactly one line and one ed25519 key: a second line, even a comment, would end up outside the restriction below.
+for key in "$node_key" "$station_key"; do
+  [[ $(cat "$key") =~ ^ssh-ed25519\ [A-Za-z0-9+/=]{68}(\ [[:print:]]*)?$ ]] || die "$key must be one ed25519 public key on one line"
+done
+[ "$(cut -d' ' -f2 "$node_key")" != "$(cut -d' ' -f2 "$station_key")" ] || die "the two keys must differ"
+[[ $address =~ ^[A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?$ ]] || die "bad address"
+[[ $listen =~ ^[0-9]{1,3}(\.[0-9]{1,3}){3}$ ]] || die "bad address to listen on"
+for script in gate station guard.sh image/build image/publish image/build-project image/keep-recipe image/build-kept; do bash -n $script || die "$script has a syntax error"; done
+
+install -d -m 755 "$lib" "$lib/image" /etc/altrove
+install -m 755 gate station "$lib/"
+install -m 644 guard.sh "$lib/"
+rm -f "$lib/image/scan-value"   # from earlier versions
+for file in image/*; do install -m "$([ -x "$file" ] && echo 755 || echo 644)" "$file" "$lib/image/"; done
+# The keys in the files, each once. Without the ones of before, the other computers would be locked out: an error in
+# reading them stops here, and the new list takes the place of the old one only when it is whole.
+keys_in() { awk 'match($0, /ssh-ed25519 .*/) { key = substr($0, RSTART); split(key, part, " "); if (!seen[part[2]]++) print key }' "$@"; }
+write() { local new; new=$(mktemp "$1.XXXXXX"); printf '%s\n' "$2" >"$new"; chmod 644 "$new"; mv "$new" "$1"; }
+before=(); [ ! -e /etc/altrove/mac.pub ] || before=(/etc/altrove/mac.pub)
+all=$(keys_in "${before[@]}" "$station_key")
+write /etc/altrove/mac.pub "$all"
+
+# Adds a setting, and with "force" also changes it.
+setting() {
+  if ! grep -q "^$1=" "$conf"; then echo "$1=$2" >>"$conf"
+  elif [ "${3:-}" = force ]; then sed -i "s|^$1=.*|$1=$2|" "$conf"; fi
+}
+[ -e "$conf" ] || install -m 644 /dev/null "$conf"
+gib=$(awk '/^MemTotal/{print int($2/1048576 + 0.5)}' /proc/meminfo)
+each=$((gib >= 24 ? 6 : 4)) fit=$(((gib - 3) / (gib >= 24 ? 6 : 4)))
+setting SSH_ADDRESS "$address" force
+setting LISTEN_ADDRESS "$listen" force
+setting FIRST_T3_PORT 3774
+setting FIRST_SSH_PORT 2201
+# Three GiB stay for the machine itself.
+setting MAX_STATIONS $((fit < 1 ? 1 : fit))
+setting MEMORY "\${MEMORY:-${each}GiB}"
+setting CACHE_LIMIT_GIB 10
+setting T3_CHANNEL latest
+
+# No password, no way to write its own authorized keys.
+id "$user" >/dev/null 2>&1 || useradd --system --home-dir /var/lib/$user --shell /bin/sh "$user"
+usermod -p '*' "$user"
+install -d -m 755 -o root -g root /var/lib/$user /var/lib/$user/.ssh
+keys=/var/lib/$user/.ssh/authorized_keys before=(); [ ! -e "$keys" ] || before=("$keys")
+all=$(keys_in "${before[@]}" "$node_key" | sed "s|^|restrict,command=\"sudo -n $lib/gate\" |")
+write "$keys" "$all"
+
+rule=$(mktemp)
+printf 'Defaults:%s env_keep += "SSH_ORIGINAL_COMMAND"\n%s ALL=(root) NOPASSWD: %s/gate ""\n' "$user" "$user" "$lib" >"$rule"
+visudo -cqf "$rule"
+install -m 440 "$rule" /etc/sudoers.d/altrove-gate
+rm "$rule"
+
+install -m 644 host/altrove-image.service host/altrove-image.timer host/altrove-project@.service host/altrove-rules.service host/altrove-rules.timer /etc/systemd/system/
+systemctl daemon-reload
+echo "gate installed for $(ssh-keygen -lf "$node_key" | cut -d' ' -f2)"

@@ -1,0 +1,12 @@
+#!/bin/bash
+# Usage: station-trim-caches GIB   Runs as root in a station that was just emptied.
+# If the kept caches of the package managers are larger than GIB, removes whole caches, the largest first, until they
+# fit. Parts of a cache could leave it broken; a missing one is only downloaded again.
+set -euo pipefail
+limit=$((${1:?} * 1048576)); cd /keep/cache
+sizes=$(du -sk -- * | sort -rn)
+total=$(awk '{t += $1} END {print t + 0}' <<<"$sizes")
+while read -r size name && [ "$total" -gt "$limit" ]; do
+  find "./$name" -mindepth 1 -maxdepth 1 -exec rm -rf {} +
+  total=$((total - size)); echo "cache of $name removed: $((size / 1024)) MiB"
+done <<<"$sizes"

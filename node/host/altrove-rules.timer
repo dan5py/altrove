@@ -1,0 +1,10 @@
+[Unit]
+Description=Check the rules that isolate the stations
+
+[Timer]
+OnBootSec=30s
+OnUnitActiveSec=20s
+AccuracySec=5s
+
+[Install]
+WantedBy=timers.target

@@ -1,0 +1,69 @@
+#!/bin/bash
+# Usage: image/build-kept [IMAGE]   As root. Builds the project images whose recipe is kept here, or only IMAGE.
+# One that was made from the same recipe, station-base and scripts stays as it is. If a build fails, the image of before
+# stays in place, the file "pending" next to the recipe says so to the gate, and the other images are built anyway.
+# Without IMAGE it also deletes the ones that no job has used for a month.
+set -euo pipefail
+here=$(dirname "$(readlink -f "$0")") recipes=/var/lib/altrove/recipes
+export HOME=/root
+install -d -m 700 /run/altrove "$recipes"
+exec 9>/run/altrove/.project-image.lock; flock 9   # the nightly check and an update can meet
+copy=$(mktemp -d); trap 'rm -rf "$copy"' EXIT
+
+take_recipe() {
+  rm -rf "${copy:?}/recipe"
+  ( flock 7 && cp -a "$recipes/$1" "$copy/recipe" ) 7>/run/altrove/.recipes.lock
+}
+# Fails if a newer recipe has come in the meantime.
+finish() {
+  ( flock 7 && cmp -s "$recipes/$1/id" "$copy/recipe/id" && rm -f "$recipes/$1/pending" ) 7>/run/altrove/.recipes.lock
+}
+inputs() {
+  { cat "$copy/recipe/id"; incus query /1.0/images/aliases/station-base | jq -r .target; cat "$here/build-project"; } | sha256sum | cut -c1-32
+}
+build() {
+  local image=$1 wanted; wanted=$(inputs)
+  [ "$(incus image get-property "$image" station.inputs 2>/dev/null)" != "$wanted" ] || { echo "$image is up to date"; return; }
+  echo "building $image"
+  touch "$recipes/$image/pending"
+  # Read as text, because it comes from a project that can be of anybody.
+  local memory disk recipe
+  memory=$(option MEMORY) disk=$(option DISK) recipe=$(option RECIPE)
+  [[ $memory$disk =~ ^([0-9]+GiB)*$ && $recipe =~ ^[A-Za-z0-9._/-]+$ && /$recipe/ != */../* ]] || { echo "bad options" >&2; return 1; }
+  MEMORY=$memory DISK=$disk SCAN_ALLOW=$(option SCAN_ALLOW) COMMIT=$(option COMMIT) STATION_INPUTS=$wanted \
+    "$here/build-project" "$image" "$copy/recipe/project" "$recipe"
+}
+option() { sed -n "s/^$1=//p" "$copy/recipe/options" | head -n 1; }
+
+# A project that is over would be rebuilt every night for ever, and its image takes some GiB. The same for a recipe from
+# before they had options, which cannot be built any more.
+delete_unused() {
+  local recipe image needed
+  # A free station keeps the image of its last job, and its next reset needs it. Without a list, all can be needed.
+  needed=$(incus list -f json </dev/null | jq -r '.[].config["user.station-image"] // empty') || { echo "cannot list the stations: no image is deleted" >&2; return; }
+  for recipe in "$recipes"/*/; do
+    [ -d "$recipe" ] || continue
+    image=$(basename "$recipe")
+    [ ! -e "$recipe/options" ] || [ -n "$(find "$recipe/used" -mtime +30 2>/dev/null)" ] || continue
+    ! grep -qxF "$image" <<<"$needed" || continue
+    echo "deleting $image, which no job uses any more"
+    incus image delete "$image-previous" 2>/dev/null || true
+    if ! incus query "/1.0/images/aliases/$image" >/dev/null 2>&1 || incus image delete "$image"; then rm -rf "$recipe"; fi
+  done
+}
+# Under the lock, so that a job cannot send a new recipe in place of the one that is being deleted.
+[ $# != 0 ] || { exec 7>/run/altrove/.recipes.lock; flock 7; delete_unused; exec 7>&-; }
+
+status=0
+for recipe in "$recipes"/${1:-*}/; do
+  [ -e "$recipe/options" ] || continue
+  image=$(basename "$recipe")
+  # Again if a newer recipe came during the build: systemd does not start a second one while this is running.
+  while :; do
+    # Not `if build`, which would let it go on after an error.
+    rc=0; ( set -e; take_recipe "$image"; build "$image" ) & wait $! || rc=$?
+    if [ $rc != 0 ]; then echo "$image: the build failed" >&2; status=1; break; fi
+    ! finish "$image" || break
+  done
+done
+exit $status

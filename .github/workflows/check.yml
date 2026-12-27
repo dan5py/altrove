@@ -219,13 +219,13 @@ jobs:
       - name: Run machine test
         env:
           BASE_IMAGE: ${{ needs.changes.outputs.real_base != 'true' && format('{0}/station-base.tar.zst', runner.temp) || '' }}
-          EXPORT_BASE: ${{ (((github.event_name != 'pull_request' && github.ref == 'refs/heads/main') || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == 'dan5py/altrove')) && github.repository == 'dan5py/altrove' && matrix.name == 'ubuntu-26.04' && matrix.part == 'node' && steps.base-cache.outputs.cache-matched-key == '') && format('{0}/station-base.tar.zst', runner.temp) || '' }}
+          EXPORT_BASE: ${{ (github.event_name != 'pull_request' && github.repository == 'dan5py/altrove' && github.ref == 'refs/heads/main' && matrix.name == 'ubuntu-26.04' && matrix.part == 'node' && steps.base-cache.outputs.cache-matched-key == '') && format('{0}/station-base.tar.zst', runner.temp) || '' }}
         run: node test/machine/run.ts ${{ matrix.name }} ${{ matrix.part }}
       - name: Save station-base cache
         if: >-
-          ((github.event_name != 'pull_request' && github.ref == 'refs/heads/main') ||
-          (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == 'dan5py/altrove')) &&
+          github.event_name != 'pull_request' &&
           github.repository == 'dan5py/altrove' &&
+          github.ref == 'refs/heads/main' &&
           matrix.name == 'ubuntu-26.04' &&
           matrix.part == 'node' &&
           steps.base-cache.outputs.cache-matched-key == ''

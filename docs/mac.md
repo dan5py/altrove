@@ -26,7 +26,7 @@ It shows what each station is doing, and its conflicts. You can start and end jo
 It needs macOS 14 or later, and the [background sync](../README.md#get-started) on the same Mac. The app is not in the npm package:
 
 1. Download [Altrove.zip](https://github.com/dan5py/altrove/releases/latest/download/Altrove.zip) and open it.
-2. Move Altrove to the Applications folder.
+2. Move Altrove to the Applications folder. If you had built it yourself, quit that one and remove it from `~/Applications`.
 3. Open it once, so that `altrove` finds it, and allow the notifications.
 
 The app does not update itself. After you update `altrove`, quit the app and repeat these steps. To build it yourself, see [Contributing](../CONTRIBUTING.md#build-the-menu-bar-app).

@@ -30,7 +30,7 @@ const station = {
  * A free station asks for a job, as when the user adds the project to it in T3 Code. The node refuses to empty it, so the
  * job does not start. Gives what T3 is told there, and what this computer has shown, on its own or with the app of `mac/`.
  */
-async function ask(t: TestContext, url: string, { hasApp = false } = {}) {
+async function ask(t: TestContext, url: string, { app: installed = '', isWritten = true } = {}) {
   const home = realpathSync(mkdtempSync(join(tmpdir(), 'altrove-ask-')))
   const app = join(home, 'app')
   const git = (...words: string[]) => execFileSync('git', ['-C', app, ...words])
@@ -85,11 +85,11 @@ async function ask(t: TestContext, url: string, { hasApp = false } = {}) {
     stub(name, `echo "$*" >> '${home}/shown'; [[ "$*" != *'display dialog'* ]] || echo feat/one`)
   }
 
-  if (hasApp) {
-    const program = join(home, 'Moved/Altrove.app/Contents/MacOS')
+  if (installed) {
+    const program = join(home, installed, 'Contents/MacOS')
     mkdirSync(program, { recursive: true })
     mkdirSync(join(home, '.local/state/altrove'), { recursive: true })
-    writeFileSync(join(home, '.local/state/altrove/app'), join(home, 'Moved/Altrove.app'))
+    if (isWritten) writeFileSync(join(home, '.local/state/altrove/app'), join(home, installed))
     stub('open', `echo "open $*" >> '${home}/shown'`)
 
     writeFileSync(
@@ -136,8 +136,19 @@ describe('ask', { concurrency: true }, () => {
   })
 
   test('the app asks and notifies, wherever the user keeps it', async (t) => {
-    const { shown } = await ask(t, 'https://example.com/me/app.git', { hasApp: true })
+    const { shown } = await ask(t, 'https://example.com/me/app.git', {
+      app: 'Moved/Altrove.app',
+    })
     assert.match(shown, /^asked by the app\nopen -g .*Moved\/Altrove\.app\n$/)
+  })
+
+  test('the app of 0.1.0, which does not write where it is, still asks', async (t) => {
+    const { shown } = await ask(t, 'https://example.com/me/app.git', {
+      app: 'Applications/Altrove.app',
+      isWritten: false,
+    })
+
+    assert.match(shown, /^asked by the app\nopen -g .*\/Applications\/Altrove\.app\n$/)
   })
 
   test('a station that asks for a project that is not here shows nothing', async (t) => {

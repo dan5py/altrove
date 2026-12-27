@@ -22,6 +22,7 @@ lipo -create "$work/arm64" "$work/x86_64" -output "$app/Contents/MacOS/Altrove"
 
 # With the whole path, because a process of Xcode that stays open reads it, from a folder of its own.
 xcrun actool "$PWD/Altrove.icon" --compile "$app/Contents/Resources" --app-icon Altrove --output-partial-info-plist "$work/icon.plist" \
-  --platform macosx --minimum-deployment-target 14.0 --errors --output-format human-readable-text >/dev/null
+  --platform macosx --minimum-deployment-target 14.0 --errors --output-format human-readable-text >"$work/icon.log" ||
+  { cat "$work/icon.log" >&2; exit 1; }
 
 codesign --force --options runtime --sign "$certificate" "$app"

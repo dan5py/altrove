@@ -34,12 +34,15 @@ export function notify(station: string, title: string, text: string, folder?: st
   execa(program, [...args, title, text]).catch(() => {})
 }
 
-/** The app of `mac/`, which writes where it is each time it starts. Undefined if the user removed it since. */
+/**
+ * The app of `mac/`, if this Mac has it. It writes where it is each time it starts, except the one of 0.1.0, which is
+ * always in `~/Applications`.
+ */
 function installedApp(): string | undefined {
   const file = join(STATE, 'app')
-  const app = existsSync(file) ? readFileSync(file, 'utf8') : ''
+  const places = existsSync(file) ? [readFileSync(file, 'utf8')] : []
 
-  return app && existsSync(app) ? app : undefined
+  return [...places, join(homedir(), 'Applications/Altrove.app')].find((app) => existsSync(app))
 }
 
 /** The app looks in this folder, and takes the files away. */

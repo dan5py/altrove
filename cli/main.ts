@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { homedir } from 'node:os'
 import { Cli, Errors } from 'incur'
 
 import * as exchange from './commands/exchange.ts'
@@ -10,6 +11,13 @@ import { next as following, plain } from './layout.ts'
 import { asProblem } from './problem.ts'
 import { runThere } from './run-there.ts'
 import { VERSION } from './versions.ts'
+
+// `altrove done` removes the job's worktree, leaving a terminal there in a deleted folder.
+try {
+  process.cwd()
+} catch {
+  process.chdir(homedir())
+}
 
 // A reader such as `head` can close the pipe before the end of the result, when the command has already done its work.
 process.stdout.on('error', (error: NodeJS.ErrnoException) => {

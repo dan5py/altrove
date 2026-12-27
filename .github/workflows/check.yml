@@ -4,6 +4,7 @@ on:
   push:
     branches: [main]
   pull_request:
+  workflow_dispatch:
   # The nodes download the newest T3 Code, agents and tools, which can break without a change here.
   schedule:
     - cron: '0 3 * * *'
@@ -17,14 +18,149 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  code:
+  # Decides which checks a pull request needs, using git diff. When in doubt, runs everything.
+  changes:
     # Not every night in the forks.
     if: github.event_name != 'schedule' || github.repository == 'dan5py/altrove'
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-latest, macos-latest]
-    runs-on: ${{ matrix.os }}
+    runs-on: ubuntu-slim
+    timeout-minutes: 5
+    outputs:
+      code: ${{ steps.detect.outputs.code }}
+      machine: ${{ steps.detect.outputs.machine }}
+      distros: ${{ steps.detect.outputs.distros }}
+      real_base: ${{ steps.detect.outputs.real_base }}
+      day: ${{ steps.detect.outputs.day }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Classify changes
+        id: detect
+        env:
+          EVENT: ${{ github.event_name }}
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
+          PUSH_BEFORE: ${{ github.event.before }}
+          HEAD_SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          all_distros_json='["ubuntu-24.04","ubuntu-26.04","debian-13"]'
+          one_distro_json='["ubuntu-26.04"]'
+          day=$(date -u +%F)
+
+          write_out() {
+            {
+              echo "code=$1"
+              echo "machine=$2"
+              echo "distros=$3"
+              echo "real_base=$4"
+              echo "day=$day"
+            } >> "$GITHUB_OUTPUT"
+          }
+
+          if [ "$EVENT" != pull_request ] && [ "$EVENT" != push ]; then
+            write_out true true "$all_distros_json" true
+            exit 0
+          fi
+
+          if [ "$EVENT" = push ]; then
+            real_base=true
+            if [ -n "$PUSH_BEFORE" ] && [[ "$PUSH_BEFORE" != 0000000000000000000000000000000000000000 ]] &&
+              git cat-file -e "$PUSH_BEFORE^{commit}" 2>/dev/null &&
+              files=$(git -c core.quotePath=false diff --name-only "$PUSH_BEFORE" "$HEAD_SHA"); then
+              real_base=false
+              while IFS= read -r file; do
+                [ -n "$file" ] || continue
+                case "$file" in
+                  node/image/*|node/install) real_base=true ;;
+                esac
+              done <<< "$files"
+            fi
+            write_out true true "$all_distros_json" "$real_base"
+            exit 0
+          fi
+
+          if git rev-parse --verify -q HEAD^2 >/dev/null 2>&1; then
+            files=$(git -c core.quotePath=false diff --name-only HEAD^1 HEAD) || { write_out true true "$all_distros_json" true; exit 0; }
+          elif [ -n "$PR_BASE" ] && git cat-file -e "$PR_BASE^{commit}" 2>/dev/null; then
+            files=$(git -c core.quotePath=false diff --name-only "$PR_BASE...HEAD") || { write_out true true "$all_distros_json" true; exit 0; }
+          else
+            write_out true true "$all_distros_json" true
+            exit 0
+          fi
+
+          code=false
+          machine=false
+          all_distros=false
+          real_base=false
+          while IFS= read -r file; do
+            [ -n "$file" ] || continue
+            case "$file" in
+              README.md|CONTRIBUTING.md|AGENTS.md|SECURITY.md|CODE_OF_CONDUCT.md|LICENSE|docs/*|assets/*|.editorconfig|.gitignore|.vscode/*|.github/ISSUE_TEMPLATE/*|.github/pull_request_template.md|.github/release.yml)
+                ;;
+              cli/test/*|handoff/test/*|test/install.sh|lint/*|oxlint.config.ts|oxfmt.config.ts|tsconfig.json|scripts/test.js|mac/*|.github/workflows/release.yml)
+                code=true
+                ;;
+              cli/*|handoff/src/*|package.json|pnpm-lock.yaml|scripts/build.js|tsconfig.build.json)
+                code=true
+                machine=true
+                ;;
+              node/image/*|node/install)
+                code=true
+                machine=true
+                all_distros=true
+                real_base=true
+                ;;
+              node/*|test/machine/*|.github/workflows/check.yml)
+                code=true
+                machine=true
+                all_distros=true
+                ;;
+              *)
+                code=true
+                machine=true
+                all_distros=true
+                real_base=true
+                ;;
+            esac
+          done <<< "$files"
+
+          distros=$one_distro_json
+          if [ "$all_distros" = true ]; then distros=$all_distros_json; fi
+          write_out "$code" "$machine" "$distros" "$real_base"
+
+  code:
+    if: github.event_name != 'schedule' || github.repository == 'dan5py/altrove'
+    needs: changes
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm lint
+      - run: pnpm format:check
+      - if: needs.changes.outputs.code == 'true'
+        run: pnpm types
+      - if: needs.changes.outputs.code == 'true'
+        run: pnpm test
+      - if: needs.changes.outputs.code == 'true'
+        run: npm pack
+      - if: needs.changes.outputs.code == 'true'
+        run: test/install.sh altrove-*.tgz
+
+  # Informs on pull requests without blocking the `check` gate on macOS queue time.
+  # Still counts toward the workflow result on pushes to main and nightly runs.
+  code-macos:
+    if: (github.event_name != 'schedule' || github.repository == 'dan5py/altrove') && needs.changes.outputs.code == 'true'
+    needs: changes
+    runs-on: macos-latest
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -45,11 +181,12 @@ jobs:
 
   # A real machine for each distribution, from the installation of the package to the removal of the node.
   machine:
-    if: github.event_name != 'schedule' || github.repository == 'dan5py/altrove'
+    if: (github.event_name != 'schedule' || github.repository == 'dan5py/altrove') && needs.changes.outputs.machine == 'true'
+    needs: changes
     strategy:
       fail-fast: false
       matrix:
-        name: [ubuntu-24.04, ubuntu-26.04, debian-13]
+        name: ${{ fromJSON(needs.changes.outputs.distros || '["ubuntu-26.04"]') }}
     runs-on: ubuntu-latest
     timeout-minutes: 60
     steps:
@@ -62,9 +199,58 @@ jobs:
           node-version: 24
           cache: pnpm
       - run: pnpm install --frozen-lockfile
+      # Read-only restore; only pushes to main and nightly runs save this cache.
+      - name: Restore cached station-base
+        id: base-cache
+        if: needs.changes.outputs.real_base != 'true'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/station-base.tar.zst
+          key: station-base-amd64-${{ hashFiles('node/image/**') }}-${{ needs.changes.outputs.day }}
+          restore-keys: |
+            station-base-amd64-${{ hashFiles('node/image/**') }}-${{ needs.changes.outputs.day }}-
+            station-base-amd64-${{ hashFiles('node/image/**') }}-
       - name: Install QEMU
         run: |
           sudo apt-get update -q
           sudo apt-get install -yq --no-install-recommends qemu-system-x86 qemu-utils
           sudo chmod 666 /dev/kvm
-      - run: node test/machine/run.ts ${{ matrix.name }}
+      - name: Run machine test
+        env:
+          BASE_IMAGE: ${{ needs.changes.outputs.real_base != 'true' && format('{0}/station-base.tar.zst', runner.temp) || '' }}
+          EXPORT_BASE: ${{ github.event_name != 'pull_request' && github.ref == 'refs/heads/main' && github.repository == 'dan5py/altrove' && matrix.name == 'ubuntu-26.04' && steps.base-cache.outputs.cache-matched-key == '' && format('{0}/station-base.tar.zst', runner.temp) || '' }}
+        run: node test/machine/run.ts ${{ matrix.name }}
+      - name: Save station-base cache
+        if: >-
+          github.event_name != 'pull_request' &&
+          github.ref == 'refs/heads/main' &&
+          github.repository == 'dan5py/altrove' &&
+          matrix.name == 'ubuntu-26.04' &&
+          steps.base-cache.outputs.cache-matched-key == ''
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/station-base.tar.zst
+          key: station-base-amd64-${{ hashFiles('node/image/**') }}-${{ needs.changes.outputs.day }}-${{ github.run_id }}-${{ github.run_attempt }}
+
+  # Single required check for pull requests so skipped jobs never block a merge.
+  check:
+    if: always() && (github.event_name != 'schedule' || github.repository == 'dan5py/altrove')
+    needs: [changes, code, machine]
+    runs-on: ubuntu-slim
+    timeout-minutes: 5
+    steps:
+      - name: Check results
+        env:
+          CHANGES: ${{ needs.changes.result }}
+          CODE: ${{ needs.code.result }}
+          MACHINE: ${{ needs.machine.result }}
+          NEEDS_MACHINE: ${{ needs.changes.outputs.machine }}
+        run: |
+          echo "changes=$CHANGES code=$CODE machine=$MACHINE (needed=$NEEDS_MACHINE)"
+          [ "$CHANGES" = success ] || exit 1
+          [ "$CODE" = success ] || exit 1
+          if [ "$NEEDS_MACHINE" = true ]; then
+            [ "$MACHINE" = success ] || exit 1
+          else
+            [ "$MACHINE" = success ] || [ "$MACHINE" = skipped ] || exit 1
+          fi

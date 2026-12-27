@@ -1,7 +1,7 @@
 // Tries the package as a new user would, on a machine that has just been installed:
 //   node test/machine/run.ts ubuntu-24.04 | ubuntu-26.04 | debian-13
 // The machine is a virtual one, made by QEMU from the cloud image of the distribution. The computer of the user is a
-// container with an empty home folder. Needs QEMU, Docker and about 20 GB of disk. Takes 10 to 20 minutes.
+// container with an empty home folder. Needs QEMU, Docker and about 20 GB of disk. Takes 5 to 10 minutes.
 // KEEP=1 leaves the machine on at the end, or after a failure, until Ctrl-C.
 import { execFileSync, spawn, spawnSync } from 'node:child_process'
 import type { ChildProcess } from 'node:child_process'
@@ -20,7 +20,7 @@ import {
 } from 'node:fs'
 import { createServer } from 'node:http'
 import type { AddressInfo } from 'node:net'
-import { homedir, tmpdir } from 'node:os'
+import { availableParallelism, homedir, tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
 
@@ -39,6 +39,12 @@ const IMAGES: Record<string, { file: string; sums: string; algorithm: string }> 
     algorithm: 'sha512',
   },
 }
+
+const USER_DOCKERFILE = [
+  'FROM node:24-trixie-slim',
+  'RUN apt-get update -qq && apt-get install -yqq git openssh-client >/dev/null 2>&1 && rm -rf /var/lib/apt/lists/*',
+  '',
+].join('\n')
 
 function ubuntu(code: string, version: string) {
   return {
@@ -60,22 +66,57 @@ const SSH = 2322 + shift
 const FIRST = { ssh: 2201 + shift, t3: 3774 + shift }
 
 const box = mkdtempSync(join(tmpdir(), 'altrove-machine-'))
+const userTag = `altrove-test-user-${process.pid}`
 let machine: ChildProcess | undefined
+let hasUserImage = false
 let failed = true
 try {
-  const archive = pack()
+  const prepared = prepareUser(userTag)
+  const packed = pack()
   const image = await download(name)
-  const address = addressOfThisComputer()
-  await startMachine(image, address)
-  failed = !(await tryPackage(archive, address))
+  const here = MAC ? '127.0.0.1' : (linuxGateway() ?? addressOfThisComputer(await prepared))
+
+  const [metaPort, archive, userImage] = await Promise.all([
+    startMachine(image, here),
+    packed,
+    prepared,
+  ])
+
+  const address = MAC ? addressOfThisComputer(userImage) : here
+  failed = !(await tryPackage({ archive, address, metaPort, userImage }))
   if (process.env.KEEP) await sleep(2 ** 31 - 1)
 } finally {
   machine?.kill('SIGKILL')
+  if (hasUserImage) spawnSync('docker', ['rmi', '-f', userTag], { stdio: 'ignore' })
   rmSync(box, { recursive: true, force: true })
 }
 
 console.info(failed ? `\n${name}: FAILED` : `\n${name}: all good`)
 process.exit(failed ? 1 : 0)
+
+async function runAsync(
+  program: string,
+  args: string[],
+  options: { cwd?: string; input?: string } = {}
+): Promise<string> {
+  const child = spawn(program, args, {
+    cwd: options.cwd,
+    stdio: [options.input === undefined ? 'ignore' : 'pipe', 'pipe', 'pipe'],
+  })
+
+  let stdout = ''
+  let stderr = ''
+  child.stdout?.on('data', (chunk) => (stdout += String(chunk)))
+  child.stderr?.on('data', (chunk) => (stderr += String(chunk)))
+  if (options.input !== undefined) child.stdin?.end(options.input)
+
+  const [code] = await once(child, 'exit')
+  if (code !== 0) {
+    throw new Error(`${program} ${args.join(' ')} failed (${code})\n${stderr.trim()}`)
+  }
+
+  return stdout
+}
 
 async function download(key: string): Promise<string> {
   const { file, sums, algorithm } = IMAGES[key]!
@@ -84,11 +125,13 @@ async function download(key: string): Promise<string> {
 
   console.info(`Downloading ${file}`)
   mkdirSync(dirname(cached), { recursive: true })
-  execFileSync('curl', ['-fsSL', '-o', `${cached}.part`, file])
 
-  const list = execFileSync('curl', ['-fsSL', join(dirname(file), sums).replace(':/', '://')], {
-    encoding: 'utf8',
-  })
+  const listUrl = join(dirname(file), sums).replace(':/', '://')
+
+  const [, list] = await Promise.all([
+    runAsync('curl', ['-fsSL', '-o', `${cached}.part`, file]),
+    runAsync('curl', ['-fsSL', listUrl]),
+  ])
 
   const hash = createHash(algorithm)
   for await (const chunk of createReadStream(`${cached}.part`)) hash.update(chunk)
@@ -100,14 +143,30 @@ async function download(key: string): Promise<string> {
   return cached
 }
 
+/** Builds the user container with Git and SSH while the VM downloads and boots. */
+async function prepareUser(tag: string): Promise<string> {
+  await runAsync('docker', ['build', '-q', '-t', tag, '-'], { input: USER_DOCKERFILE })
+  hasUserImage = true
+
+  return tag
+}
+
+/** On Linux, the Docker bridge gateway is known without waiting for the container image. */
+function linuxGateway(): string | undefined {
+  const found = spawnSync(
+    'docker',
+    ['network', 'inspect', 'bridge', '-f', '{{(index .IPAM.Config 0).Gateway}}'],
+    { encoding: 'utf8' }
+  )
+
+  const address = found.stdout.trim()
+
+  return found.status === 0 && /^\d+\.\d+\.\d+\.\d+$/.test(address) ? address : undefined
+}
+
 /** As the container sees it. The machine does not have it, so its installer has to find out where to listen. */
-function addressOfThisComputer(): string {
-  const args = [
-    'run',
-    '--rm',
-    '--add-host=host.docker.internal:host-gateway',
-    'node:24-trixie-slim',
-  ]
+function addressOfThisComputer(userImage: string): string {
+  const args = ['run', '--rm', '--add-host=host.docker.internal:host-gateway', userImage]
 
   const found = execFileSync('docker', [...args, 'getent', 'ahostsv4', 'host.docker.internal'], {
     encoding: 'utf8',
@@ -116,7 +175,7 @@ function addressOfThisComputer(): string {
   return found.split(/\s/)[0]!
 }
 
-async function startMachine(image: string, address: string): Promise<void> {
+async function startMachine(image: string, here: string): Promise<number> {
   const key = join(box, 'key')
   execFileSync('ssh-keygen', ['-q', '-t', 'ed25519', '-N', '', '-f', key])
 
@@ -125,7 +184,6 @@ async function startMachine(image: string, address: string): Promise<void> {
     '/meta-data': `instance-id: ${name}\nlocal-hostname: node\n`,
     '/vendor-data': '',
     '/user-data': `#cloud-config
-package_update: true
 users:
   - name: me
     shell: /bin/bash
@@ -152,9 +210,6 @@ write_files:
   const disk = join(box, 'disk.qcow2')
   execFileSync('qemu-img', ['create', '-q', '-f', 'qcow2', '-F', 'qcow2', '-b', image, disk, '80G'])
 
-  // Docker on a Mac reaches what listens on localhost. On Linux the container has an address of its own.
-  const here = MAC ? '127.0.0.1' : address
-
   // The ports of the two stations are the same on both sides, because Altrove shows them to the user.
   const forStations = [FIRST.ssh, FIRST.ssh + 1, FIRST.t3, FIRST.t3 + 1]
 
@@ -162,9 +217,11 @@ write_files:
     ([port, there]) => `hostfwd=tcp:${here}:${port}-:${there}`
   )
 
+  const cpus = Math.min(5, availableParallelism())
+
   const options = [
     `-machine ${ARCH === 'arm64' ? 'virt' : 'q35'} -cpu host -accel ${MAC ? 'hvf' : 'kvm'}`,
-    '-smp 5 -m 6G -display none -device virtio-rng-pci -device virtio-net-pci,netdev=net',
+    `-smp ${cpus} -m 6G -display none -device virtio-rng-pci -device virtio-net-pci,netdev=net`,
     `-netdev ${['user', 'id=net', ...forwards].join(',')}`,
     `-smbios type=1,serial=ds=nocloud;s=http://10.0.2.2:${port}/`,
     `-drive file=${disk},if=virtio,cache=unsafe,discard=unmap`,
@@ -177,10 +234,16 @@ write_files:
 
   console.info(`Starting ${name} (${ARCH})`)
 
-  const login = `-F /dev/null -i ${key} -p ${SSH} -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o IdentityAgent=none -o LogLevel=ERROR -o ConnectTimeout=3 me@${here} true`
-  for (let tries = 0; tries < 60 && machine.exitCode === null; tries++) {
-    if (spawnSync('ssh', words(login)).status === 0) return
-    await sleep(3_000)
+  const login = words(
+    `-F /dev/null -i ${key} -p ${SSH} -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o IdentityAgent=none -o LogLevel=ERROR -o ConnectTimeout=3 me@${here} true`
+  )
+
+  for (let tries = 0; tries < 360 && machine.exitCode === null; tries++) {
+    // Async so the metadata server above keeps answering cloud-init while SSH probes.
+    const [code] = await once(spawn('ssh', login, { stdio: 'ignore' }), 'exit')
+    if (code === 0) return port
+
+    await sleep(500)
   }
 
   throw new Error(
@@ -208,25 +271,41 @@ function firmware(): string {
   return `-bios ${found}`
 }
 
-function pack(): string {
-  execFileSync('npm', ['pack', '--silent', '--pack-destination', box], {
-    cwd: ROOT,
-    stdio: 'ignore',
-  })
+async function pack(): Promise<string> {
+  await runAsync('npm', ['pack', '--silent', '--pack-destination', box], { cwd: ROOT })
 
   return globSync('altrove-*.tgz', { cwd: box })[0]!
 }
 
+interface PackageRun {
+  archive: string
+  address: string
+  metaPort: number
+  userImage: string
+}
+
 /** Runs `scenario.sh` in a container that has only the package and the key of the machine. */
-async function tryPackage(archive: string, address: string): Promise<boolean> {
+async function tryPackage({ archive, address, metaPort, userImage }: PackageRun): Promise<boolean> {
   execFileSync('cp', [join(import.meta.dirname, 'scenario.sh'), box])
+  writeFileSync(join(box, 'network-port'), String(metaPort))
 
   writeFileSync(
     join(box, 'ssh-config'),
-    `Host machine\n  HostName ${address}\n  Port ${SSH}\n  User me\n  IdentityFile ~/.ssh/key\n  StrictHostKeyChecking accept-new\n`
+    [
+      'Host machine',
+      `  HostName ${address}`,
+      `  Port ${SSH}`,
+      '  User me',
+      '  IdentityFile ~/.ssh/key',
+      '  StrictHostKeyChecking accept-new',
+      '  ControlMaster auto',
+      '  ControlPath ~/.ssh/control-%C',
+      '  ControlPersist 5m',
+      '',
+    ].join('\n')
   )
 
-  const command = `run --rm -v ${box}:/box:ro node:24-trixie-slim bash /box/scenario.sh /box/${archive}`
+  const command = `run --rm -v ${box}:/box:ro ${userImage} bash /box/scenario.sh /box/${archive}`
 
   // Without blocking: the machine asks this program about itself at every start.
   const [code] = await once(spawn('docker', words(command), { stdio: 'inherit' }), 'exit')

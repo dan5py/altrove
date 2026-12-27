@@ -2,17 +2,22 @@
 # What a new user does, from the installation of the package to the removal of the node. Run by run.ts in a container:
 #   scenario.sh PACKAGE
 set -euo pipefail
-failed=   # a check that fails does not stop the others: starting again takes ten minutes
+failed=   # a check that fails does not stop the others: starting again takes minutes
 step() { printf '\n== %s\n' "$*"; }
 check() { local what=$1; shift; if "$@" >/tmp/out 2>&1; then echo "ok    $what"; else echo "FAIL  $what"; tail -n 20 /tmp/out; failed=1; fi; }
 refuses() { local what=$1 code=$2; shift 2; if "$@" --json >/tmp/answer 2>&1; then echo "FAIL  $what: it did not refuse"; failed=1; return; fi; check "$what" grep "\"$code\"" /tmp/answer; }
 # Not with curl, which fails also when an SSH server answers.
 opens() { ssh "$1" "timeout 5 bash -c '</dev/tcp/$2/$3'"; }
 blocked() { ! opens "$@"; }
-emptied() { for _ in $(seq 60); do altrove list --json >/tmp/list && ! grep -q '"emptying"' /tmp/list && return; sleep 2; done; }
+emptied() {
+  for _ in $(seq 240); do
+    if altrove list --json >/tmp/list && ! grep -q '"emptying"' /tmp/list; then return 0; fi
+    sleep 0.5
+  done
+  echo "FAIL  station did not finish emptying"; cat /tmp/list; failed=1; return 1
+}
 
 step "The computer of the user"
-apt-get update -qq >/dev/null; apt-get install -yqq git openssh-client >/dev/null 2>&1
 mkdir -p ~/.ssh; cp /box/ssh-config ~/.ssh/config; cp /box/key ~/.ssh/key; chmod 600 ~/.ssh/*
 git config --global user.name Me; git config --global user.email me@example.com; git config --global init.defaultBranch main
 check "npm installs the package" npm install --silent --global "$1"
@@ -34,14 +39,15 @@ check "the agents are there" ssh lab-1 'bash -lc "claude --version && codex --ve
 check "the connectors of claude.ai are off" ssh lab-1 'jq -e .disableClaudeAiConnectors /etc/claude-code/managed-settings.json'
 check "the apps of ChatGPT are off" ssh lab-1 'codex features list | grep -E "^apps .*false"'
 check "it reaches the internet" ssh lab-1 'curl -fsS -m 20 -o /dev/null https://example.com'
-network=10.0.2.2 port=$(awk '/Port/{print $2}' ~/.ssh/config)   # this computer, as the machine sees it
+network=10.0.2.2 port=$(cat /box/network-port)   # this computer, as the machine sees it
 check "the machine reaches its network" opens machine $network "$port"
 check "a station does not" blocked lab-1 $network "$port"
 check "it does not reach the machine" blocked lab-1 10.0.2.15 22
 other=$(ssh lab-2 ip -4 -o address show eth0 | awk '{ print $4 }' | cut -d/ -f1)
 check "it cannot take the address of the other one" ssh lab-1 "sudo ip addr add $other/24 dev eth0 && ! curl -sS -m 5 -o /dev/null --interface $other https://example.com"
 ssh lab-1 "sudo ip addr del $other/24 dev eth0" || true
-ssh lab-2 sudo systemd-run --quiet python3 -m http.server 8000; sleep 2
+ssh lab-2 sudo systemd-run --quiet python3 -m http.server 8000
+for _ in $(seq 25); do opens lab-2 "$other" 8000 2>/dev/null && break; sleep 0.2; done
 check "the other station listens" opens lab-2 "$other" 8000
 check "it does not reach the other station" blocked lab-1 "$other" 8000
 
@@ -62,12 +68,14 @@ refuses "nor with files outside the project" WORK_ON_STATION altrove done
 altrove run 'rm ~/notes; git init -q /tmp/try; git -C /tmp/try -c user.name=a -c user.email=a@b commit -q --allow-empty -m a'
 refuses "nor with a repository in /tmp" WORK_ON_STATION altrove done
 altrove run 'rm -r /tmp/try'
-altrove run 'sleep 300' & sleep 5
+altrove run 'sleep 300' & running=$!
+for _ in $(seq 100); do [ -n "$(ls -A ~/.local/state/altrove/running 2>/dev/null)" ] && break; sleep 0.1; done
 refuses "nor with a command still open" COMMAND_RUNNING altrove done
-kill $!; wait $! 2>/dev/null || true
+kill $running; wait $running 2>/dev/null || true
 check "done" altrove done
+cd ~/app
 emptied
-cd ~/app; check "the work is here" git cat-file -e feat/one:theirs
+check "the work is here" git cat-file -e feat/one:theirs
 check "the station is empty again" ssh lab-1 '! ls /opt/left 2>/dev/null && ! docker volume inspect left 2>/dev/null'
 started=$SECONDS; check "the next job starts at once" altrove job feat/two --on lab-1; echo "$((SECONDS - started)) s"
 check "done" altrove done lab-1
@@ -99,7 +107,7 @@ useradd -m -s /bin/bash other; mkdir ~other/.ssh; cp ~/.ssh/config ~/.ssh/key ~o
 other() { su - other -c "export PATH=$PATH; $*"; }   # SSH takes the home folder from the system, not from HOME
 both_list() { local list; for list in "$(altrove list --json)" "$(other altrove list --json)"; do grep -q '"silent": \[\]' <<<"$list" && grep -q '"lab-1"' <<<"$list" && grep -q '"lab-2"' <<<"$list" || { echo "$list"; return 1; }; done; }
 altrove stop lab-2 >/dev/null
-ssh -o ControlPath=none lab-1 'until [ -e /tmp/end ]; do sleep 1; done; echo still here' >/tmp/open & open=$!
+ssh -o ControlPath=none lab-1 'until [ -e /tmp/end ]; do sleep 0.2; done; echo still here' >/tmp/open & open=$!
 refuses "it cannot move the stations to another address" NOT_INSTALLED other altrove node add home machine --address 10.0.2.15
 check "it can add the node" other altrove node add home machine
 ssh lab-1 touch /tmp/end; wait $open || true; check "the open connections go on" grep "still here" /tmp/open
@@ -135,10 +143,16 @@ check "the doctor says it" bash -c '! altrove doctor >/tmp/doctor; grep "newer (
 refuses "nor can node add replace it" NOT_INSTALLED altrove node add home
 check "it still has the newer scripts" is '# newer' ssh machine tail -n 1 /usr/local/lib/altrove/guard.sh
 become 0.3.0; check "a newer one replaces it" is updated updated
-ssh machine 'sudo flock /run/altrove/.install.lock sleep 20' & sleep 3
-check "an installation waits for the one of another computer" bash -c 'altrove node add home 2>&1 | grep "Waiting for the installation"'
-wait
-other altrove node add home >/tmp/add 2>&1 & adding=$!; sleep 5
+ssh -o ControlPath=none machine 'sudo rm -f /tmp/locked /tmp/unlock && sudo flock /run/altrove/.install.lock bash -c "touch /tmp/locked; for _ in \$(seq 200); do [ -e /tmp/unlock ] && exit; sleep 0.1; done"' &
+locker=$!
+for _ in $(seq 50); do ssh machine '[ -e /tmp/locked ]' && break; sleep 0.1; done
+altrove node add home >/tmp/wait-install 2>&1 & waiter=$!
+for _ in $(seq 100); do grep -q "Waiting for the installation" /tmp/wait-install 2>/dev/null && break; sleep 0.1; done
+ssh machine 'sudo touch /tmp/unlock'
+wait $waiter && waited=0 || waited=$?
+wait $locker || true
+check "an installation waits for the one of another computer" bash -c "cat /tmp/wait-install; [ $waited -eq 0 ] && grep -q 'Waiting for the installation' /tmp/wait-install"
+other altrove node add home >/tmp/add 2>&1 & adding=$!; sleep 1
 check "two computers can install at the same time" altrove node add home
 wait $adding && added=0 || added=$?
 check "and the other one too" bash -c "cat /tmp/add; exit $added"
@@ -146,10 +160,11 @@ check "the keys of both are there" is "2 2" bash -c 'echo $(ssh machine "sudo gr
 check "and both go on" both_list
 
 step "An update of Incus"
-ssh lab-2 'nohup sleep 987 >/dev/null 2>&1 &'
-ssh lab-2 'sleep 45; echo still here' >/tmp/open & open=$!
+ssh lab-2 'rm -f /tmp/end; nohup sleep 987 >/dev/null 2>&1 &'
+ssh -o ControlPath=none lab-2 'until [ -e /tmp/end ]; do sleep 0.2; done; echo still here' >/tmp/open & open=$!
 ssh machine 'sudo apt-get install -qy --reinstall incus-base' >/dev/null 2>&1
 check "what runs in the stations goes on" ssh lab-2 'pgrep -f "sleep 987"'
+ssh lab-2 touch /tmp/end
 wait $open || true; check "and so do the open connections" grep "still here" /tmp/open
 check "T3 Code answers" altrove create lab-2 --no-link
 
@@ -159,14 +174,30 @@ check "it says that an update waits for a restart" bash -c '! altrove doctor >/t
 
 step "Another firewall"
 check "the rules are there as soon as it starts again" ssh machine 'sudo systemctl restart nftables && sudo nft list table inet altrove'
-ssh machine 'sudo nft flush ruleset'; sleep 40
-check "the rules come back by themselves" ssh machine 'sudo nft list table inet altrove'
+ssh machine 'sudo nft flush ruleset'
+check "the rules come back by themselves" ssh machine 'for _ in $(seq 40); do sudo nft list table inet altrove >/dev/null 2>&1 && exit 0; sleep 1; done; exit 1'
 check "the stations are still isolated" blocked lab-2 10.0.2.15 22
 
 step "After a restart of the machine"
-ssh machine 'sudo reboot' || true; sleep 15
-for _ in $(seq 60); do altrove list --json 2>/dev/null | grep -q '"running": true' && break; sleep 3; done
-for _ in $(seq 40); do ssh lab-2 true 2>/dev/null && break; sleep 3; done
+boot=$(ssh machine cat /proc/sys/kernel/random/boot_id)
+ssh machine 'sudo reboot' || true
+for host in machine altrove-home lab-1 lab-2; do ssh -O exit "$host" 2>/dev/null || true; done
+for _ in $(seq 120); do
+  now=$(ssh -o ConnectTimeout=2 machine cat /proc/sys/kernel/random/boot_id 2>/dev/null || true)
+  [ -n "$now" ] && [ "$now" != "$boot" ] && break
+  sleep 1
+done
+both_running() {
+  [ "$(altrove list --json 2>/dev/null | node -p 'JSON.parse(fs.readFileSync(0)).stations.filter((station) => station.running).length' 2>/dev/null)" = 2 ]
+}
+for _ in $(seq 60); do both_running && break; sleep 1; done
+check "both stations start again" both_running
+for station in lab-1 lab-2; do
+  for _ in $(seq 60); do
+    ssh -o ConnectTimeout=2 "$station" 'curl -fsS -m 2 -o /dev/null http://127.0.0.1:3774/.well-known/t3/environment' 2>/dev/null && break
+    sleep 1
+  done
+done
 check "the stations are back" ssh lab-2 'docker info'
 check "and still isolated" blocked lab-2 10.0.2.15 22
 

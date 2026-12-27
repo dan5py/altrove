@@ -155,8 +155,7 @@ jobs:
       - if: needs.changes.outputs.code == 'true'
         run: test/install.sh altrove-*.tgz
 
-  # Informs on pull requests without blocking the `check` gate on macOS queue time.
-  # Still counts toward the workflow result on pushes to main and nightly runs.
+  # Uses Intel runners because GitHub's arm64 macOS pool often queues for 15+ minutes on public repos.
   code-macos:
     if: (github.event_name != 'schedule' || github.repository == 'dan5py/altrove') && needs.changes.outputs.code == 'true'
     needs: changes
@@ -237,7 +236,7 @@ jobs:
   # Single required check for pull requests so skipped jobs never block a merge.
   check:
     if: always() && (github.event_name != 'schedule' || github.repository == 'dan5py/altrove')
-    needs: [changes, code, machine]
+    needs: [changes, code, code-macos, machine]
     runs-on: ubuntu-slim
     timeout-minutes: 5
     steps:
@@ -245,12 +244,19 @@ jobs:
         env:
           CHANGES: ${{ needs.changes.result }}
           CODE: ${{ needs.code.result }}
+          CODE_MACOS: ${{ needs.code-macos.result }}
           MACHINE: ${{ needs.machine.result }}
+          NEEDS_CODE: ${{ needs.changes.outputs.code }}
           NEEDS_MACHINE: ${{ needs.changes.outputs.machine }}
         run: |
-          echo "changes=$CHANGES code=$CODE machine=$MACHINE (needed=$NEEDS_MACHINE)"
+          echo "changes=$CHANGES code=$CODE code-macos=$CODE_MACOS (needed=$NEEDS_CODE) machine=$MACHINE (needed=$NEEDS_MACHINE)"
           [ "$CHANGES" = success ] || exit 1
           [ "$CODE" = success ] || exit 1
+          if [ "$NEEDS_CODE" = true ]; then
+            [ "$CODE_MACOS" = success ] || exit 1
+          else
+            [ "$CODE_MACOS" = success ] || [ "$CODE_MACOS" = skipped ] || exit 1
+          fi
           if [ "$NEEDS_MACHINE" = true ]; then
             [ "$MACHINE" = success ] || exit 1
           else

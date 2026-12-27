@@ -2,7 +2,8 @@ name: Release
 
 # Started by hand, from the Actions page. The version is only in the tags: the workflow works out the next one, writes it
 # in the package and never commits, because `main` takes only pull requests. npm trusts this file, so there is no token to
-# keep: https://docs.npmjs.com/trusted-publishers.
+# keep: https://docs.npmjs.com/trusted-publishers. Apple has nothing like that: the certificate and the key are secrets of
+# the environment `apple`.
 on:
   workflow_dispatch:
     inputs:
@@ -71,9 +72,51 @@ jobs:
           path: altrove-${{ steps.version.outputs.version }}.tgz
           if-no-files-found: error
 
-  # Apart from the job above, so that no dependency runs where npm can be reached with the identity of this repository.
-  publish:
+  # Before npm, where a version is final: an app that does not build, or that Apple refuses, stops the release.
+  app:
     needs: pack
+    runs-on: macos-26-intel
+    timeout-minutes: 60
+    environment: apple
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # https://docs.github.com/en/actions/how-tos/deploy/deploy-to-third-party-platforms/sign-xcode-applications
+      - name: Put the certificate in a keychain of its own
+        env:
+          CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+          CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+        run: |
+          keychain=$RUNNER_TEMP/altrove.keychain-db password=$(openssl rand -hex 32)
+          base64 -d <<< "$CERTIFICATE" > "$RUNNER_TEMP/certificate.p12"
+          security create-keychain -p "$password" "$keychain"
+          security set-keychain-settings -lut 21600 "$keychain"
+          security unlock-keychain -p "$password" "$keychain"
+          security import "$RUNNER_TEMP/certificate.p12" -P "$CERTIFICATE_PASSWORD" -f pkcs12 -k "$keychain" -T /usr/bin/codesign
+          # Without this, codesign waits for somebody to press Allow.
+          security set-key-partition-list -S apple-tool:,apple: -k "$password" "$keychain" > /dev/null
+          security list-keychains -d user -s "$keychain" login.keychain-db
+      - name: Make the app, and have Apple notarize it
+        env:
+          API_KEY: ${{ secrets.APPLE_API_KEY }}
+          API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
+          API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
+          VERSION: ${{ needs.pack.outputs.version }}
+        run: |
+          printf '%s\n' "$API_KEY" > "$RUNNER_TEMP/key.p8"
+          mac/release Altrove.zip "$VERSION" --key "$RUNNER_TEMP/key.p8" --key-id "$API_KEY_ID" --issuer "$API_ISSUER"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: app
+          path: Altrove.zip
+          if-no-files-found: error
+
+  # Apart from `pack`, so that no dependency runs where npm can be reached with the identity of this repository.
+  publish:
+    needs: [pack, app]
     runs-on: ubuntu-latest
     timeout-minutes: 10
     environment: npm
@@ -112,9 +155,12 @@ jobs:
     permissions:
       contents: write
     steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: app
       - name: Make the tag and the release
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
           VERSION: ${{ needs.pack.outputs.version }}
-        run: gh release create "v$VERSION" --target "$GITHUB_SHA" --generate-notes
+        run: gh release create "v$VERSION" Altrove.zip --target "$GITHUB_SHA" --generate-notes

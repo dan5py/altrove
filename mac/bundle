@@ -1,0 +1,28 @@
+#!/bin/bash
+# Makes a signed Altrove.app for Apple silicon and Intel. Needs Xcode.
+#   mac/bundle FOLDER VERSION CERTIFICATE
+set -euo pipefail
+
+app=$(cd "$1" && pwd)/Altrove.app version=$2 certificate=$3
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+cd "$(dirname "$0")"
+
+mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
+cp Info.plist "$app/Contents/"
+for key in CFBundleShortVersionString CFBundleVersion; do plutil -insert $key -string "$version" "$app/Contents/Info.plist"; done
+
+compile() { swiftc -parse-as-library -swift-version 6 -O -target "$1-apple-macos14.0" Sources/*.swift -o "$work/$1"; }
+compile arm64 & arm64=$!
+compile x86_64 & x86_64=$!
+# One at a time, because `wait` with both gives only the result of the last.
+wait $arm64
+wait $x86_64
+lipo -create "$work/arm64" "$work/x86_64" -output "$app/Contents/MacOS/Altrove"
+
+# With the whole path, because a process of Xcode that stays open reads it, from a folder of its own.
+xcrun actool "$PWD/Altrove.icon" --compile "$app/Contents/Resources" --app-icon Altrove --output-partial-info-plist "$work/icon.plist" \
+  --platform macosx --minimum-deployment-target 14.0 --errors --output-format human-readable-text >"$work/icon.log" ||
+  { cat "$work/icon.log" >&2; exit 1; }
+
+codesign --force --options runtime --sign "$certificate" "$app"

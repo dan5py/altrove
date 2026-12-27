@@ -177,6 +177,8 @@ jobs:
       - run: pnpm test
       - run: npm pack
       - run: test/install.sh altrove-*.tgz
+      # With the Xcode of the release, and without its certificate.
+      - run: mac/bundle "$RUNNER_TEMP" 0.0.0 -
 
   # A real machine for each distribution, split into three parts that run in parallel.
   machine:

@@ -39,7 +39,7 @@ Update the package with the package manager that installed it, then the rest wit
 altrove update
 ```
 
-Run it after every update of the package: it brings the background sync and the nodes to the version on this computer, and skips what is up to date. `altrove doctor` says what is behind.
+Run it after every update of the package: it brings the background sync and the nodes to the version on this computer, and skips what is up to date. `altrove doctor` says what is behind. The [menu bar app](mac.md#the-menu-bar-app) is separate: download it again.
 
 Altrove does not update T3 Code on the stations. You do it from T3 Code: the **Update** button in the sidebar updates everything that is behind, and **Update server** in **Settings > Environments** updates one station. [Updating T3 Code](https://t3.codes/docs/updating) has the details. `altrove doctor` warns when a station and this computer have different versions, and says which one to update. That can wait, unless the station has a version older than 0.1.10, which is too old for jobs.
 
@@ -97,7 +97,7 @@ This computer forgets the node, and the machine stays as it is: [Remove everythi
 
 ## Uninstall Altrove
 
-End your jobs, then run `altrove service remove` before you remove the package. It leaves its settings in `~/.config/altrove` and `~/.local/state/altrove`, and in `~/.ssh` the keys that start with `id_ed25519_altrove`, `known_hosts_altrove` and `config.d/16-altrove.conf`, which a line at the top of `~/.ssh/config` can include. On a Mac there are also `~/Library/Logs/altrove.sync.log`, the tokens of the registries in the Keychain, with names that start with `altrove-`, and `~/Applications/Altrove.app` if you built it.
+End your jobs, then run `altrove service remove` before you remove the package. It leaves its settings in `~/.config/altrove` and `~/.local/state/altrove`, and in `~/.ssh` the keys that start with `id_ed25519_altrove`, `known_hosts_altrove` and `config.d/16-altrove.conf`, which a line at the top of `~/.ssh/config` can include. On a Mac there are also `~/Library/Logs/altrove.sync.log`, the tokens of the registries in the Keychain, with names that start with `altrove-`, and the menu bar app if you installed it.
 
 ## Complete commands with Tab
 

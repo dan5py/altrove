@@ -28,9 +28,18 @@ const station = {
 
 /**
  * A free station asks for a job, as when the user adds the project to it in T3 Code. The node refuses to empty it, so the
- * job does not start. Gives what T3 is told there, and what this computer has shown.
+ * job does not start. Gives what T3 is told there, and what this computer has shown, on its own or with the app of `mac/`.
+ * `last` is what it shows at the end.
  */
-async function ask(t: TestContext, url: string) {
+async function ask(
+  t: TestContext,
+  url: string,
+  {
+    app: installed = '',
+    isWritten = true,
+    last,
+  }: { app?: string; isWritten?: boolean; last?: RegExp } = {}
+) {
   const home = realpathSync(mkdtempSync(join(tmpdir(), 'altrove-ask-')))
   const app = join(home, 'app')
   const git = (...words: string[]) => execFileSync('git', ['-C', app, ...words])
@@ -85,6 +94,20 @@ async function ask(t: TestContext, url: string) {
     stub(name, `echo "$*" >> '${home}/shown'; [[ "$*" != *'display dialog'* ]] || echo feat/one`)
   }
 
+  if (installed) {
+    const program = join(home, installed, 'Contents/MacOS')
+    mkdirSync(program, { recursive: true })
+    mkdirSync(join(home, '.local/state/altrove'), { recursive: true })
+    if (isWritten) writeFileSync(join(home, '.local/state/altrove/app'), join(home, installed))
+    stub('open', `echo "open $*" >> '${home}/shown'`)
+
+    writeFileSync(
+      join(program, 'Altrove'),
+      `#!/bin/bash\necho "asked by the app" >> '${home}/shown'; echo '{"branch":"feat/one"}'`,
+      { mode: 0o700 }
+    )
+  }
+
   writeFileSync(join(home, 'config.json'), JSON.stringify({ nodes: { one: { ssh: 'gate' } } }))
 
   const program = spawn(process.execPath, [resolve(import.meta.dirname, '../clones.ts')], {
@@ -105,20 +128,45 @@ async function ask(t: TestContext, url: string) {
   const read = (name: string) =>
     existsSync(join(home, name)) ? readFileSync(join(home, name), 'utf8') : ''
 
-  for (let tries = 0; tries < 200 && !read('told'); tries++) await sleep(50)
+  const until = async (isDone: () => boolean) => {
+    for (let tries = 0; tries < 600 && !isDone(); tries++) await sleep(50)
+  }
 
-  // What it shows comes after the answer.
-  await sleep(500)
+  await until(() => read('told') !== '')
+
+  // What it shows comes after the answer. If nothing should come, there is only time to go by.
+  if (last) await until(() => last.test(read('shown')))
+  else await sleep(500)
 
   return { told: read('told'), shown: read('shown') }
 }
 
 describe('ask', { concurrency: true }, () => {
   test('a job that T3 Code asked for says why it did not start', async (t) => {
-    const { told, shown } = await ask(t, 'https://example.com/me/app.git')
+    const { told, shown } = await ask(t, 'https://example.com/me/app.git', {
+      last: /Could not start the job/,
+    })
     assert.match(shown, /Start a job on lab-1/)
     assert.match(told, /Altrove: Unsaved work/)
     assert.match(shown, /Could not start the job/)
+  })
+
+  test('the app asks and notifies, wherever the user keeps it', async (t) => {
+    const { shown } = await ask(t, 'https://example.com/me/app.git', {
+      app: 'Moved/Altrove.app',
+      last: /open -g/,
+    })
+    assert.match(shown, /^asked by the app\nopen -g .*Moved\/Altrove\.app\n$/)
+  })
+
+  test('the app of 0.1.0, which does not write where it is, still asks', async (t) => {
+    const { shown } = await ask(t, 'https://example.com/me/app.git', {
+      app: 'Applications/Altrove.app',
+      isWritten: false,
+      last: /open -g/,
+    })
+
+    assert.match(shown, /^asked by the app\nopen -g .*\/Applications\/Altrove\.app\n$/)
   })
 
   test('a station that asks for a project that is not here shows nothing', async (t) => {

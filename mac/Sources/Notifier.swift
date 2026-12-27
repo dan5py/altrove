@@ -15,6 +15,7 @@ import UserNotifications
   func applicationDidFinishLaunching(_: Notification) {
     center.delegate = self
     try? FileManager.default.createDirectory(at: Files.notices, withIntermediateDirectories: true)
+    try? Data(Bundle.main.bundlePath.utf8).write(to: Files.app, options: .atomic)
 
     Task {
       let isAllowed = (try? await center.requestAuthorization(options: [.alert, .sound])) ?? false

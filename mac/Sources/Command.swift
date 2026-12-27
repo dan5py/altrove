@@ -4,6 +4,8 @@ enum Files {
   static let home = FileManager.default.homeDirectoryForCurrentUser
   static let state = home.appending(path: ".local/state/altrove")
   static let notices = state.appending(path: "notices")
+  /// Where the app is, for `cli/desktop.ts`.
+  static let app = state.appending(path: "app")
   static let service = home.appending(path: "Library/LaunchAgents/altrove.sync.plist")
 }
 

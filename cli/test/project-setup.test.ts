@@ -283,6 +283,39 @@ test('a job waits for an image only if there is none, and starts with one that i
   assert.doesNotMatch(orders()[1]!, /wait/)
 })
 
+test('a second clone of the same repository reuses the image of the first', async () => {
+  const first = repository('My App', {
+    'station/setup.sh': 'true',
+    'index.js': '',
+  })
+
+  const other = join(home, 'code/other/My App')
+  mkdirSync(join(other, '..'), { recursive: true })
+  execFileSync('git', ['clone', '-q', first, other])
+
+  const image = { recipe: 'station' }
+  const station = { name: 'lab-1' }
+  const node = { node: 'one', ssh: 'gate', revision: nodeRevision(), station }
+
+  const firstName = await ensureImage(
+    { ...node, images: [], recipes: [] } as never,
+    { folder: first, commit: 'HEAD', image, rules: undefined },
+    () => {}
+  )
+
+  const orders = () => readFileSync(join(home, 'orders/list'), 'utf8').trim().split('\n')
+  const id = orders()[0]!.split(' ')[1]
+
+  const secondName = await ensureImage(
+    { ...node, images: [firstName], recipes: [{ image: firstName, id, state: 'built' }] } as never,
+    { folder: other, commit: 'HEAD', image, rules: undefined },
+    () => {}
+  )
+
+  assert.equal(secondName, firstName)
+  assert.equal(orders().length, 1)
+})
+
 test('a recipe that is not committed says so', async () => {
   const folder = repository('app', { 'index.js': '' })
   const station = { name: 'lab-1' }

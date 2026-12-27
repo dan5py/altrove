@@ -1,7 +1,10 @@
 #!/bin/bash
 # What a new user does, from the installation of the package to the removal of the node. Run by run.ts in a container:
-#   scenario.sh PACKAGE
+#   scenario.sh PACKAGE [all | node | jobs | multi]
 set -euo pipefail
+part=${2:-all}
+case $part in all|node|jobs|multi) ;; *) echo "Unknown part: $part" >&2; exit 2 ;; esac
+has_part() { [ "$part" = all ] || [ "$part" = "$1" ]; }
 failed=   # a check that fails does not stop the others: starting again takes minutes
 step() { printf '\n== %s\n' "$*"; }
 check() { local what=$1; shift; if "$@" >/tmp/out 2>&1; then echo "ok    $what"; else echo "FAIL  $what"; tail -n 20 /tmp/out; failed=1; fi; }
@@ -16,11 +19,29 @@ emptied() {
   done
   echo "FAIL  station did not finish emptying"; cat /tmp/list; failed=1; return 1
 }
+ensure_stations() {
+  local have name
+  have=$(altrove list --json | tr -d " \n")
+  for name in "$@"; do
+    grep -q "\"name\":\"$name\"" <<<"$have" || altrove create "$name" --memory 2 --disk 15 --cpus 2 --no-link
+  done
+}
+ensure_app() {
+  if [ ! -d ~/app ]; then
+    git init -q --bare /tmp/remote.git; git init -q ~/app; cd ~/app; git remote add origin /tmp/remote.git
+    echo one > file; git add .; git commit -qm one; git push -q origin main; git remote set-head origin main
+  fi
+  cd ~/app
+}
 
 step "The computer of the user"
 mkdir -p ~/.ssh; cp /box/ssh-config ~/.ssh/config; cp /box/key ~/.ssh/key; chmod 600 ~/.ssh/*
 git config --global user.name Me; git config --global user.email me@example.com; git config --global init.defaultBranch main
-check "npm installs the package" npm install --silent --global "$1"
+if has_part node; then
+  check "npm installs the package" npm install --silent --global "$1"
+else
+  npm install --silent --global "$1"
+fi
 altrove --version
 package=$(npm root --global)/altrove
 if [ -r /box/base-image-url ]; then
@@ -50,9 +71,11 @@ fi
 
 step "A machine becomes a node"
 started=$SECONDS; altrove node add home machine; echo "$((SECONDS - started)) s"
-check "a second time changes nothing" altrove update
-check "it reports its version" bash -c 'ssh -i ~/.ssh/id_ed25519_altrove_nodes altrove-home status | grep "\"version\":\"$(altrove --version)\""'
-check "it has swap and the rules" ssh machine 'sudo swapon --show | grep -q . && sudo nft list table inet altrove'
+if has_part node; then
+  check "a second time changes nothing" altrove update
+  check "it reports its version" bash -c 'ssh -i ~/.ssh/id_ed25519_altrove_nodes altrove-home status | grep "\"version\":\"$(altrove --version)\""'
+  check "it has swap and the rules" ssh machine 'sudo swapon --show | grep -q . && sudo nft list table inet altrove'
+fi
 if [ -r /box/export-base-url ]; then
   started=$SECONDS
   check "export station-base" ssh machine sudo bash -euo pipefail -s "$(cat /box/export-base-url)" <<'EOF'
@@ -66,16 +89,10 @@ EOF
   echo "$((SECONDS - started)) s"
 fi
 
+if has_part node; then
 step "Stations"
 started=$SECONDS; check "create" altrove create lab-1 --memory 2 --disk 15 --cpus 2 --no-link; echo "$((SECONDS - started)) s"
 check "a second one like it" altrove create lab-2 --no-link
-if [ -n "${PROFILE:-}" ]; then
-  echo "[profile] create lab-1/lab-2 systemd timings:"
-  for st in lab-1 lab-2; do
-    echo "[profile] --- $st ---"
-    ssh "$st" 'systemd-analyze time; systemd-analyze blame | head -n 10; journalctl -u station-keep.service -o short-precise --no-pager; journalctl --user -u t3code.service -o short-precise --no-pager | head -n 10' || true
-  done
-fi
 check "it has the same limits" bash -c 'altrove list --resources --json | tr -d " \n" | grep -q "\"name\":\"lab-2\".*\"cpus\":\"2\",\"memory\":\"2GiB\",\"disk\":\"15GiB\""'
 check "resize" altrove resize lab-1 --memory 3 --cpus 3
 check "Docker works inside" ssh lab-1 'docker run --rm hello-world'
@@ -94,17 +111,16 @@ ssh lab-2 sudo systemd-run --quiet python3 -m http.server 8000
 for _ in $(seq 25); do opens lab-2 "$other" 8000 2>/dev/null && break; sleep 0.2; done
 check "the other station listens" opens lab-2 "$other" 8000
 check "it does not reach the other station" blocked lab-1 "$other" 8000
+fi
 
+if has_part jobs; then
 step "A job"
-git init -q --bare /tmp/remote.git; git init -q ~/app; cd ~/app; git remote add origin /tmp/remote.git
+ensure_stations lab-1
+ensure_app
 mkdir station; echo '{ "rules": "station/rules.md", "image": "station" }' > .altrove.json
 echo '- A rule of the project.' > station/rules.md; echo 'echo made | sudo tee /opt/made' > station/setup.sh; echo 'cp /opt/made /tmp/job' > station/job.sh
-echo one > file; git add .; git commit -qm one; git push -q origin main; git remote set-head origin main
+git add .; git commit -qm recipe; git push -q origin main
 started=$SECONDS; check "the first one makes the image" altrove job feat/one --on lab-1; echo "$((SECONDS - started)) s"
-if [ -n "${PROFILE:-}" ]; then
-  echo "[profile] build-project journal:"
-  ssh machine 'sudo journalctl -u altrove-project@project-app.service -o short-precise --no-pager' || true
-fi
 cd ~/app.lab-1
 check "the image, the script and the rules are there" altrove run 'cat /opt/made /tmp/job && grep -q "A rule of the project" ~/.codex/AGENTS.md'
 altrove run 'echo from the station > theirs'; echo from here > mine
@@ -128,7 +144,11 @@ check "the station is empty again" ssh lab-1 '! ls /opt/left 2>/dev/null && ! do
 started=$SECONDS; check "the next job starts at once" altrove job feat/two --on lab-1; echo "$((SECONDS - started)) s"
 check "done" altrove done lab-1
 emptied
+fi
 
+if has_part multi; then
+ensure_stations lab-1 lab-2
+ensure_app
 step "Work without a job"
 ssh lab-1 'docker volume create mine' >/dev/null
 check "a job takes the other station" altrove job feat/three --on lab
@@ -167,7 +187,7 @@ other altrove hold lab-2 >/dev/null
 check "what one holds the other one sees, and can free" bash -c 'altrove list --json | grep "\"held\"" && altrove done lab-2'
 emptied
 other "git config --global user.name Other; git config --global user.email o@example.com; git config --global safe.directory '*'; git clone -q /tmp/remote.git app"
-check "a job of the other one" other "cd app && altrove job feat/other --on lab-2 && cd ../app.lab-2 && altrove run 'cat /opt/made'"
+check "a job of the other one" other "cd app && altrove job feat/other --on lab-2 && cd ../app.lab-2 && altrove run 'cat file'"
 check "the first one sees that the station is taken" bash -c 'altrove list --json | grep "\"unassigned\""'
 check "it ends" other altrove done lab-2
 emptied
@@ -205,7 +225,9 @@ wait $adding && added=0 || added=$?
 check "and the other one too" bash -c "cat /tmp/add; exit $added"
 check "the keys of both are there" is "2 2" bash -c 'echo $(ssh machine "sudo grep -c . /var/lib/altrove-gate/.ssh/authorized_keys /etc/altrove/mac.pub" | cut -d: -f2)'
 check "and both go on" both_list
+fi
 
+if has_part node; then
 step "An update of Incus"
 ssh lab-2 'rm -f /tmp/end; nohup sleep 987 >/dev/null 2>&1 &'
 ssh -o ControlPath=none lab-2 'until [ -e /tmp/end ]; do sleep 0.2; done; echo still here' >/tmp/open & open=$!
@@ -227,7 +249,6 @@ check "the stations are still isolated" blocked lab-2 10.0.2.15 22
 
 step "After a restart of the machine"
 boot=$(ssh machine cat /proc/sys/kernel/random/boot_id)
-reboot_t0=$SECONDS
 ssh machine 'sudo reboot' || true
 for host in machine altrove-home lab-1 lab-2; do ssh -O exit "$host" 2>/dev/null || true; done
 for _ in $(seq 120); do
@@ -235,102 +256,19 @@ for _ in $(seq 120); do
   [ -n "$now" ] && [ "$now" != "$boot" ] && break
   sleep 1
 done
-[ -z "${PROFILE:-}" ] || echo "[profile] reboot: ssh back in $((SECONDS - reboot_t0))s"
 both_running() {
   [ "$(altrove list --json 2>/dev/null | node -p 'JSON.parse(fs.readFileSync(0)).stations.filter((station) => station.running).length' 2>/dev/null)" = 2 ]
 }
 for _ in $(seq 60); do both_running && break; sleep 1; done
-[ -z "${PROFILE:-}" ] || echo "[profile] reboot: both running in $((SECONDS - reboot_t0))s"
 check "both stations start again" both_running
 for station in lab-1 lab-2; do
   for _ in $(seq 60); do
     ssh -o ConnectTimeout=2 "$station" 'curl -fsS -m 2 -o /dev/null http://127.0.0.1:3774/.well-known/t3/environment' 2>/dev/null && break
     sleep 1
   done
-  [ -z "${PROFILE:-}" ] || echo "[profile] reboot: $station t3 ready in $((SECONDS - reboot_t0))s"
 done
 check "the stations are back" ssh lab-2 'docker info'
 check "and still isolated" blocked lab-2 10.0.2.15 22
-
-if [ -n "${PROFILE:-}" ]; then
-  echo "[profile] === Compression (zstd vs lz4), scan-secrets, and reset breakdown ==="
-  ssh machine sudo bash -euo pipefail <<'PROF'
-incus() { command incus "$@" </dev/null; }
-export DEBIAN_FRONTEND=noninteractive
-apt-get install -yq --no-install-recommends lz4 >/dev/null 2>&1 || echo "[profile] lz4 install failed"
-echo "[profile] which lz4: $(command -v lz4 || echo MISSING)"
-
-bench_pub() {
-  local box=$1 label=$2 alg=$3
-  local alias="prof-${label}-${alg}"
-  local t0 t1 t2 size launch_ok
-  t0=$(date +%s%3N)
-  if ! incus publish "$box" --alias "$alias" --reuse --compression "$alg" >/dev/null 2>&1; then
-    echo "[profile] PUBLISH label=$label alg=$alg FAILED"
-    return 0
-  fi
-  t1=$(date +%s%3N)
-  size=$(incus image list "$alias" -f json | jq -r '.[0].size')
-  launch_ok=FAIL
-  if incus init "$alias" "prof-inst-${alg}" -p station >/dev/null 2>&1; then
-    t2=$(date +%s%3N)
-    launch_ok="OK unpack_ms=$((t2 - t1))"
-    incus delete -f "prof-inst-${alg}" >/dev/null
-  fi
-  echo "[profile] PUBLISH label=$label alg=$alg publish_ms=$((t1 - t0)) size_bytes=$size init=$launch_ok"
-  incus image delete "$alias" >/dev/null
-}
-
-# station-base publish + cold unpack
-incus init station-base prof-base -p station >/dev/null
-bench_pub prof-base station-base zstd
-bench_pub prof-base station-base lz4
-incus delete -f prof-base >/dev/null
-
-# project-app build steps + scan-secrets + publish + cold unpack
-t0=$(date +%s%3N)
-incus launch station-base prof-proj -p station -c security.nesting=true -c limits.cpu=4 -c limits.memory=6GiB -d root,size=20GiB >/dev/null
-t1=$(date +%s%3N)
-for _ in $(seq 60); do incus exec prof-proj -- timeout 3 bash -c '</dev/tcp/github.com/443' 2>/dev/null && break; sleep 1; done
-t2=$(date +%s%3N)
-command incus exec prof-proj -- bash -s < /usr/local/lib/altrove/image/scan-secrets >/dev/null
-t3=$(date +%s%3N)
-incus stop prof-proj >/dev/null
-t4=$(date +%s%3N)
-echo "[profile] BUILD-PROJECT launch_ms=$((t1 - t0)) net_ms=$((t2 - t1)) scan_ms=$((t3 - t2)) stop_ms=$((t4 - t3))"
-bench_pub prof-proj project-app zstd
-bench_pub prof-proj project-app lz4
-incus delete -f prof-proj >/dev/null
-
-# Reset breakdown on a clean container (prof-reset)
-incus init project-app prof-reset -p station -c security.nesting=true -c limits.cpu=4 -c limits.memory=2GiB >/dev/null
-incus storage volume create stations prof-reset-keep size=10GiB >/dev/null
-incus config device add prof-reset keep disk pool=stations source=prof-reset-keep path=/keep >/dev/null
-t0=$(date +%s%3N)
-incus start prof-reset >/dev/null
-for _ in $(seq 300); do incus exec prof-reset -- curl -fsS -m 2 -o /dev/null http://127.0.0.1:3774/.well-known/t3/environment 2>/dev/null && break; sleep 0.2; done
-t1=$(date +%s%3N)
-echo "[profile] FIRST-START (copy seed + t3) total_ms=$((t1 - t0))"
-r0=$(date +%s%3N)
-command incus exec prof-reset -- bash -s < /usr/local/lib/altrove/guard.sh >/dev/null
-r1=$(date +%s%3N)
-incus stop prof-reset --timeout 90 >/dev/null
-r2=$(date +%s%3N)
-incus rebuild project-app prof-reset >/dev/null
-r3=$(date +%s%3N)
-incus start prof-reset >/dev/null
-r4=$(date +%s%3N)
-for _ in $(seq 300); do incus exec prof-reset -- curl -fsS -m 2 -o /dev/null http://127.0.0.1:3774/.well-known/t3/environment 2>/dev/null && break; sleep 0.2; done
-r5=$(date +%s%3N)
-incus exec prof-reset -- station-trim-caches 10 >/dev/null
-r6=$(date +%s%3N)
-command incus exec prof-reset -- bash -s < /usr/local/lib/altrove/guard.sh >/dev/null
-r7=$(date +%s%3N)
-echo "[profile] RESET guard1_ms=$((r1 - r0)) stop_ms=$((r2 - r1)) rebuild_ms=$((r3 - r2)) start_ms=$((r4 - r3)) wait_t3_ms=$((r5 - r4)) trim_ms=$((r6 - r5)) guard2_ms=$((r7 - r6)) total_ms=$((r7 - r0))"
-incus delete -f prof-reset >/dev/null
-incus storage volume delete stations prof-reset-keep >/dev/null
-PROF
-fi
 
 step "Goodbye"
 refuses "a node with stations stays" HAS_STATIONS altrove node remove home
@@ -339,5 +277,10 @@ check "node remove" altrove node remove home
 sed -n '/^## Remove everything/,$p' "$(npm root --global)/altrove/node/README.md" | sed -n '/^```sh/,/^```$/p' | sed '/^```/d' > /tmp/remove.sh
 check "the documentation cleans the machine" ssh machine 'sudo bash' < /tmp/remove.sh
 check "nothing is left" ssh machine '! id altrove-gate 2>/dev/null && ! ls /usr/local/lib/altrove /etc/altrove 2>/dev/null && [ -z "$(sudo incus list -f csv; sudo incus storage list -f csv)" ]'
+fi
 [ -z "$failed" ] || exit 1
-echo; echo "The whole scenario works"
+if [ "$part" = all ]; then
+  echo; echo "The whole scenario works"
+else
+  echo; echo "Part $part works"
+fi

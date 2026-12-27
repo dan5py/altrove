@@ -1,5 +1,5 @@
 // Tries the package as a new user would, on a machine that has just been installed:
-//   node test/machine/run.ts ubuntu-24.04 | ubuntu-26.04 | debian-13
+//   node test/machine/run.ts ubuntu-24.04 | ubuntu-26.04 | debian-13 [node | jobs | multi]
 // The machine is a virtual one, made by QEMU from the cloud image of the distribution. The computer of the user is a
 // container with an empty home folder. Needs QEMU, Docker and about 20 GB of disk. Takes 5 to 10 minutes.
 // KEEP=1 leaves the machine on at the end, or after a failure, until Ctrl-C.
@@ -58,9 +58,17 @@ function ubuntu(code: string, version: string) {
   }
 }
 
+const PARTS = ['node', 'jobs', 'multi'] as const
+
 const name = process.argv[2] ?? ''
 if (!IMAGES[name]) {
   console.error(`Say which machine: ${Object.keys(IMAGES).join(', ')}`)
+  process.exit(2)
+}
+
+const part = process.argv[3] ?? 'all'
+if (part !== 'all' && !(PARTS as readonly string[]).includes(part)) {
+  console.error(`Say which part: ${PARTS.join(', ')}`)
   process.exit(2)
 }
 
@@ -79,51 +87,29 @@ const baseImageStat =
 const baseImage = baseImageStat?.isFile() && baseImageStat.size > 0 ? baseImagePath : undefined
 
 const exportBase = baseImage ? undefined : process.env.EXPORT_BASE
-const profile = Boolean(process.env.PROFILE)
-const startedAt = Date.now()
-
-function mark(label: string) {
-  if (profile) {
-    console.info(`[profile] ${label} at +${((Date.now() - startedAt) / 1000).toFixed(1)}s`)
-  }
-}
 
 let machine: ChildProcess | undefined
 let hasUserImage = false
 let failed = true
 try {
-  const prepared = prepareUser(userTag).then((tag) => {
-    mark('prepareUser done')
-    return tag
-  })
-
-  const packed = pack().then((file) => {
-    mark('pack done')
-    return file
-  })
+  const prepared = prepareUser(userTag)
+  const packed = pack()
 
   // They are awaited later: until then an error must not end the program before it cleans up.
   prepared.catch(() => {})
   packed.catch(() => {})
 
   const image = await download(name)
-
-  mark('download done')
-
   const here = MAC ? '127.0.0.1' : (linuxGateway() ?? addressOfThisComputer(await prepared))
 
   const [metaPort, archive, userImage] = await Promise.all([
-    startMachine(image, here).then((port) => {
-      mark('startMachine done')
-      return port
-    }),
+    startMachine(image, here),
     packed,
     prepared,
   ])
 
   const address = MAC ? addressOfThisComputer(userImage) : here
 
-  mark('tryPackage start')
   failed = !(await tryPackage({ archive, address, metaPort, userImage }))
   if (process.env.KEEP) await sleep(2 ** 31 - 1)
 } finally {
@@ -132,7 +118,8 @@ try {
   rmSync(box, { recursive: true, force: true })
 }
 
-console.info(failed ? `\n${name}: FAILED` : `\n${name}: all good`)
+const label = part === 'all' ? name : `${name} (${part})`
+console.info(failed ? `\n${label}: FAILED` : `\n${label}: all good`)
 process.exit(failed ? 1 : 0)
 
 async function runAsync(
@@ -405,8 +392,7 @@ async function tryPackage({ archive, address, metaPort, userImage }: PackageRun)
     ].join('\n')
   )
 
-  const envFlag = profile ? '-e PROFILE=1 ' : ''
-  const command = `run --rm ${envFlag}-v ${box}:/box:ro ${userImage} bash /box/scenario.sh /box/${archive}`
+  const command = `run --rm -v ${box}:/box:ro ${userImage} bash /box/scenario.sh /box/${archive} ${part}`
 
   // Without blocking: the machine asks this program about itself at every start.
   const [code] = await once(spawn('docker', words(command), { stdio: 'inherit' }), 'exit')

@@ -97,7 +97,7 @@ This computer forgets the node, and the machine stays as it is: [Remove everythi
 
 ## Uninstall Altrove
 
-End your jobs, then run `altrove service remove` before you remove the package. It leaves its settings in `~/.config/altrove` and `~/.local/state/altrove`, and in `~/.ssh` the keys that start with `id_ed25519_altrove`, `known_hosts_altrove` and `config.d/16-altrove.conf`, which a line at the top of `~/.ssh/config` can include. On a Mac there are also `~/Library/Logs/altrove.sync.log`, the tokens of the registries in the Keychain, with names that start with `altrove-`, and `~/Applications/Altrove.app` if you built it.
+End your jobs, then run `altrove service remove` before you remove the package. It leaves its settings in `~/.config/altrove` and `~/.local/state/altrove`, and in `~/.ssh` the keys that start with `id_ed25519_altrove`, `known_hosts_altrove` and `config.d/16-altrove.conf`, which a line at the top of `~/.ssh/config` can include. On a Mac there are also `~/Library/Logs/altrove.sync.log`, the tokens of the registries in the Keychain, with names that start with `altrove-`, and the menu bar app if you installed it.
 
 ## Complete commands with Tab
 

@@ -7,26 +7,16 @@ cd "$(dirname "$0")"
 
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
-new=$work/Altrove.app app=~/Applications/Altrove.app
-
-mkdir -p "$new/Contents/MacOS" "$new/Contents/Resources" ~/Applications
-cp Info.plist "$new/Contents/"
+app=~/Applications/Altrove.app
 
 # The last release that this clone has. Only the tags have the version.
 version=$(git describe --tags --abbrev=0 --match 'v[0-9]*' 2>/dev/null) || version=v0.0.0
-for key in CFBundleShortVersionString CFBundleVersion; do plutil -insert $key -string "${version#v}" "$new/Contents/Info.plist"; done
-
-swiftc -parse-as-library -swift-version 6 -O -target "$(uname -m)-apple-macos14.0" Sources/*.swift -o "$new/Contents/MacOS/Altrove"
-
-# With the whole path, because a process of Xcode that stays open reads it, from a folder of its own.
-xcrun actool "$PWD/Altrove.icon" --compile "$new/Contents/Resources" --app-icon Altrove --output-partial-info-plist "$work/icon.plist" \
-  --platform macosx --minimum-deployment-target 14.0 --errors --output-format human-readable-text >/dev/null
-
-codesign --force --options runtime --sign "${1:-Apple Development}" "$new"
+./bundle "$work" "${version#v}" "${1:-Apple Development}"
 
 pkill -x Altrove || true
+mkdir -p ~/Applications
 rm -rf "$app"
-mv "$new" "$app"
+mv "$work/Altrove.app" "$app"
 
 # Without taking the keyboard from the app in front.
 open -g "$app"

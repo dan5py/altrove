@@ -1,21 +1,23 @@
 // What the background service shows to the user.
 import { randomUUID } from 'node:crypto'
-import { existsSync, mkdirSync, renameSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { execa } from 'execa'
 import { z } from 'zod'
 
-const APP = join(homedir(), 'Applications/Altrove.app')
-const NOTICES = join(homedir(), '.local/state/altrove/notices')
+const STATE = join(homedir(), '.local/state/altrove')
+const NOTICES = join(STATE, 'notices')
 
 /**
  * A desktop notification, for what cannot wait until he looks at the log. With the app, a click opens `folder`, or T3
  * Code without one.
  */
 export function notify(station: string, title: string, text: string, folder?: string): void {
-  if (existsSync(APP)) {
-    notifyWithApp({ station, title, text, folder })
+  const app = installedApp()
+
+  if (app) {
+    notifyWithApp(app, { station, title, text, folder })
     return
   }
 
@@ -32,13 +34,19 @@ export function notify(station: string, title: string, text: string, folder?: st
   execa(program, [...args, title, text]).catch(() => {})
 }
 
-/** The app of `mac/` looks in this folder, and takes the files away. */
-function notifyWithApp(notice: {
-  station: string
-  title: string
-  text: string
-  folder: string | undefined
-}): void {
+/** The app of `mac/`, which writes where it is each time it starts. Undefined if the user removed it since. */
+function installedApp(): string | undefined {
+  const file = join(STATE, 'app')
+  const app = existsSync(file) ? readFileSync(file, 'utf8') : ''
+
+  return app && existsSync(app) ? app : undefined
+}
+
+/** The app looks in this folder, and takes the files away. */
+function notifyWithApp(
+  app: string,
+  notice: { station: string; title: string; text: string; folder: string | undefined }
+): void {
   mkdirSync(NOTICES, { recursive: true })
 
   // With its final name only when it is whole.
@@ -47,7 +55,7 @@ function notifyWithApp(notice: {
   renameSync(file, `${file}.json`)
 
   // Does nothing if it runs already.
-  execa('open', ['-g', APP]).catch(() => {})
+  execa('open', ['-g', app]).catch(() => {})
 }
 
 export interface BranchQuestion {
@@ -77,10 +85,11 @@ export async function askBranch(
   question: BranchQuestion,
   signal: AbortSignal
 ): Promise<BranchAnswer | undefined> {
-  if (!existsSync(APP)) return askWithDialog(question, signal)
+  const app = installedApp()
+  if (!app) return askWithDialog(question, signal)
 
   // Not the app that is in the menu bar, but one more, which lasts as long as its window.
-  const program = join(APP, 'Contents/MacOS/Altrove')
+  const program = join(app, 'Contents/MacOS/Altrove')
 
   const { stdout } = await execa(program, {
     env: { ALTROVE_ASK_BRANCH: JSON.stringify(question) },

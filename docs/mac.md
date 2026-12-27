@@ -23,13 +23,13 @@ If your Mac is not connected to the station, for example while it sleeps, or if 
 
 It shows what each station is doing, and its conflicts. You can start and end jobs, open the folder of a job in the Finder or in an editor, and restart the background sync if it stopped. The notifications of Altrove come from the app too.
 
-The app is not in the package. Build it from a [clone of the repository](../CONTRIBUTING.md#set-up), on a Mac with Xcode 26 or later, which needs macOS 15.6, and an "Apple Development" certificate, which Xcode makes for free with your Apple account. The app itself runs on macOS 14 or later.
+It needs macOS 14 or later, and the [background sync](../README.md#get-started) on the same Mac. The app is not in the npm package:
 
-```sh
-mac/build
-```
+1. Download [Altrove.zip](https://github.com/dan5py/altrove/releases/latest/download/Altrove.zip) and open it.
+2. Move Altrove to the Applications folder.
+3. Open it once, so that `altrove` finds it, and allow the notifications.
 
-This puts the app in `~/Applications` and starts it.
+The app does not update itself. After you update `altrove`, quit the app and repeat these steps. To build it yourself, see [Contributing](../CONTRIBUTING.md#build-the-menu-bar-app).
 
 ### What the icon shows
 

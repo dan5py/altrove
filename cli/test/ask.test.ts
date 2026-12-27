@@ -28,9 +28,9 @@ const station = {
 
 /**
  * A free station asks for a job, as when the user adds the project to it in T3 Code. The node refuses to empty it, so the
- * job does not start. Gives what T3 is told there, and what this computer has shown.
+ * job does not start. Gives what T3 is told there, and what this computer has shown, on its own or with the app of `mac/`.
  */
-async function ask(t: TestContext, url: string) {
+async function ask(t: TestContext, url: string, { hasApp = false } = {}) {
   const home = realpathSync(mkdtempSync(join(tmpdir(), 'altrove-ask-')))
   const app = join(home, 'app')
   const git = (...words: string[]) => execFileSync('git', ['-C', app, ...words])
@@ -85,6 +85,20 @@ async function ask(t: TestContext, url: string) {
     stub(name, `echo "$*" >> '${home}/shown'; [[ "$*" != *'display dialog'* ]] || echo feat/one`)
   }
 
+  if (hasApp) {
+    const program = join(home, 'Moved/Altrove.app/Contents/MacOS')
+    mkdirSync(program, { recursive: true })
+    mkdirSync(join(home, '.local/state/altrove'), { recursive: true })
+    writeFileSync(join(home, '.local/state/altrove/app'), join(home, 'Moved/Altrove.app'))
+    stub('open', `echo "open $*" >> '${home}/shown'`)
+
+    writeFileSync(
+      join(program, 'Altrove'),
+      `#!/bin/bash\necho "asked by the app" >> '${home}/shown'; echo '{"branch":"feat/one"}'`,
+      { mode: 0o700 }
+    )
+  }
+
   writeFileSync(join(home, 'config.json'), JSON.stringify({ nodes: { one: { ssh: 'gate' } } }))
 
   const program = spawn(process.execPath, [resolve(import.meta.dirname, '../clones.ts')], {
@@ -119,6 +133,11 @@ describe('ask', { concurrency: true }, () => {
     assert.match(shown, /Start a job on lab-1/)
     assert.match(told, /Altrove: Unsaved work/)
     assert.match(shown, /Could not start the job/)
+  })
+
+  test('the app asks and notifies, wherever the user keeps it', async (t) => {
+    const { shown } = await ask(t, 'https://example.com/me/app.git', { hasApp: true })
+    assert.match(shown, /^asked by the app\nopen -g .*Moved\/Altrove\.app\n$/)
   })
 
   test('a station that asks for a project that is not here shows nothing', async (t) => {

@@ -1,0 +1,23 @@
+#!/bin/bash
+# Makes Altrove.zip, with an app that opens on any Mac: signed with the "Developer ID Application" certificate and
+# notarized by Apple. The options are those with which `notarytool` signs in.
+#   mac/release ALTROVE.ZIP VERSION --key FILE --key-id ID --issuer ID
+#   mac/release ALTROVE.ZIP VERSION --keychain-profile NAME
+set -euo pipefail
+
+zip=$1 version=$2
+shift 2
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+app=$work/Altrove.app
+
+pack() { ditto -c -k --sequesterRsrc --keepParent "$app" "$1"; }
+
+"$(dirname "$0")/bundle" "$work" "$version" "Developer ID Application"
+pack "$work/upload.zip"
+xcrun notarytool submit "$work/upload.zip" --wait "$@"
+
+# Puts the answer of Apple in the app, so that it opens offline too. Fails if Apple refused the app, which `notarytool`
+# may not do.
+xcrun stapler staple "$app"
+pack "$zip"

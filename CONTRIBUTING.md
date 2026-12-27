@@ -49,6 +49,16 @@ It needs QEMU, Docker and about 20 GB of disk, and takes 6 to 10 minutes. To reu
 
 On pull requests that touch code, GitHub runs the three parts in parallel on Ubuntu 26.04 with a cached `station-base`, and on all three distributions when `node`, the machine test or the workflow changes (building `station-base` from scratch when `node/image` or `node/install` changes). Pushes to `main` and the nightly run test all three distributions.
 
+## Build the menu bar app
+
+You need a Mac with Xcode 26 or later, and an "Apple Development" certificate, which Xcode makes for free with your Apple account.
+
+```sh
+mac/build
+```
+
+This puts the app in `~/Applications`, with the version of the last tag of your clone, and starts it. Remove the one that you downloaded, if you have it.
+
 ## Where things are
 
 - `cli` runs on the user's computer. `cli/commands` describes the commands with [incur](https://github.com/wevm/incur), and the files next to it do the work.
@@ -70,8 +80,20 @@ For maintainers, all on GitHub:
 
 1. Look at the pull requests merged since the last release, and add the labels that are missing: `breaking`, `enhancement`, `bug` or `documentation`. The release notes list the pull requests by label.
 2. In **Actions > Release > Run workflow**, choose what is in the release. That decides the number.
-3. GitHub runs the checks, publishes the package on npm and creates the tag and the release. For a big one, add a short summary at the top of the notes.
+3. GitHub runs the checks, has Apple notarize the menu bar app, publishes the package on npm and creates the tag and the release. For a big one, add a short summary at the top of the notes.
 
 If a job fails, choose **Re-run failed jobs** in the same run.
 
-The version is only in the tags. `package.json` always says `0.0.0-development`, and so does `altrove --version` from a clone. The menu bar app takes the last tag of the clone that builds it.
+The version is only in the tags. `package.json` always says `0.0.0-development`, and so does `altrove --version` from a clone.
+
+The environment `apple` on GitHub has what the menu bar app needs, as secrets:
+
+| Secret                       | What it is                                                                     |
+| ---------------------------- | ------------------------------------------------------------------------------ |
+| `APPLE_CERTIFICATE`          | The "Developer ID Application" certificate with its key, a `.p12` in Base64    |
+| `APPLE_CERTIFICATE_PASSWORD` | The password of the `.p12`                                                     |
+| `APPLE_API_KEY`              | The text of the `.p8`, a team key of App Store Connect with the role Developer |
+| `APPLE_API_KEY_ID`           | The ID of that key                                                             |
+| `APPLE_API_ISSUER`           | The issuer ID, on the same page of App Store Connect                           |
+
+The certificate expires on 26 January 2028. Releases need a new one from then on, and the apps already released keep working.

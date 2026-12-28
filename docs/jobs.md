@@ -80,6 +80,25 @@ altrove hold dev-1
 
 Without a hold, `altrove list` shows the station as free. A new job still makes the same check, and takes the next free station if this one has work. But the check does not see packages that you installed or files in `/tmp`: they can disappear at any time, because free stations also get new images at night, or still be there in the next job.
 
+## Delegate from an agent on your computer
+
+To let an agent on your computer give work to the stations, link them in T3 Code. [Link another environment](https://t3.codes/docs/remote-access#link-another-environment) has the steps. To work on a station yourself, **Run on** is enough.
+
+- The address of the node must be an IP address in `10.x`, `172.16-31.x` or `192.168.x`, or a Tailscale name that ends in `.ts.net`. T3 Code refuses a link to any other name and to a Tailscale IP address, because the connection is not encrypted.
+- Start the link from your computer, and leave the option to link back off. [Security](../SECURITY.md#t3-code) says why.
+- Choose **Full access**, or the agent on the station can stop to ask for permissions. The thread that delegates needs it too, because the lower of the two counts. A read-only link cannot delegate.
+- Every agent on your computer can use the link, whatever project it works on. Groups of stations don't limit it.
+
+For each task, the agent on your computer:
+
+1. Runs `altrove job <branch>` in the project, then `altrove wait` if the task needs the dependencies.
+2. Delegates the task to the station, without a separate worktree. If T3 Code does not find the project there, the agent waits a few seconds and tries again: it can appear a little after the job starts.
+3. Runs `altrove sync` in the folder of the job when the task ends, then reads the result there.
+
+T3 Code finds the project on the station by its Git remote, if the thread that delegates is in the same project. The agent has to choose the project itself if the repository has no `origin`, if it also has a remote called `upstream`, or if the job has [several repositories](projects.md#several-repositories-in-one-job).
+
+Avoid a separate worktree for the task, and **Continue on another machine** for a thread. Both work outside the folder of the job, so their files don't sync, and `altrove done` can refuse while they are on the station. Commit what you want to keep on a branch, then remove the worktree there: `altrove done` brings the commits to your computer. A task with its own worktree does not even start if the station cannot read `origin`, as with a private repository.
+
 ## Scripts and agents
 
 An agent on your computer uses the same commands as you. In a terminal `altrove` prints text. In a pipe, which is how agents run it, it prints the same result as data. `--json` gives JSON everywhere, and `altrove <command> --schema` describes the options and the result.

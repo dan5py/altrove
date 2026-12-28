@@ -41,7 +41,9 @@ Only Git commits and files, inside the folder of the job. Altrove checks their n
 
 **Its connection to a station is not encrypted.** Whoever is between your computer and the node can read it and take it over. Use a private network that you trust, or a VPN, and never open these ports to the internet.
 
-**It shows what a station says.** The app keeps the sign-ins of the preview browser of each station apart, but the pages load from your computer. While a thread of a hostile station is open, the station can make the app open an address that it chooses, even one in your private network, and learn the title of the page, but not its content. Don't link a station to your computer under **Linked environments** in T3 Code, or its agents could work there.
+**It shows what a station says.** The app keeps the sign-ins of the preview browser of each station apart, but the pages load from your computer. While a thread of a hostile station is open, the station can make the app open an address that it chooses, even one in your private network, and learn the title of the page, but not its content.
+
+**A link lets agents work on the other machine.** Under **Linked environments** in T3 Code, never give a station a link to your computer, or its agents could read your threads and work there. Decline it also if a thread of a station asks for it. The network rules of the node stop such a link over a private address, but not over T3 Connect or another public address. A link from your computer to a station lets your agents [delegate work to it](docs/jobs.md#delegate-from-an-agent-on-your-computer). What the station answers then reaches an agent on your computer, and a hostile station can use that to give it instructions.
 
 **A free station can ask for a job.** While the background sync runs on a Mac, this is how you start one from T3 Code. A hostile station can use it to open the window that asks for the branch, and to check whether you have a project whose owner and name it already knows. Nothing starts until you confirm: cancel if you did not ask for it.
 

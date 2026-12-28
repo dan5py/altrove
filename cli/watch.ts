@@ -15,6 +15,7 @@ import { outcomesOf, summaryOf } from './exchange.ts'
 import { active, change, ifNobodyElse, load, noteFailure, noteResults, open } from './jobs.ts'
 import type { SavedJob } from './jobs.ts'
 import { plain } from './layout.ts'
+import { tellOfNewVersion } from './new-version.ts'
 import { asProblem } from './problem.ts'
 import { noteRevision } from './service.ts'
 import { waitForSetup } from './workspace.ts'
@@ -34,6 +35,9 @@ const RETRY_MS = 10_000
 
 /** For the exchange in progress when the service is stopped. Its writes take much less, and launchd does not wait for ever. */
 const STOP_MS = 3_000
+
+/** Not a whole day: the computer can sleep, or be offline when it is time to ask npm. */
+const NEW_VERSION_MS = 60 * 60_000
 
 /** Tools that write all the time, such as a development server, must not put the exchange off for ever. */
 const LONGEST_WAIT_MS = 10_000
@@ -71,6 +75,9 @@ if (isMainThread) {
 
   // The window that asks for the branch exists only for a Mac.
   if (process.platform === 'darwin') answerClones()
+
+  lookForNewVersion()
+  setInterval(lookForNewVersion, NEW_VERSION_MS)
 
   // Often, because he can save a file right after starting a job.
   const timer = setInterval(startAll, 500)
@@ -119,6 +126,11 @@ function answerClones(): void {
   clones.on('exit', () => {
     if (!isStopping) setTimeout(answerClones, RETRY_MS)
   })
+}
+
+function lookForNewVersion(): void {
+  // An error, such as settings that cannot be read, must not stop the exchange.
+  tellOfNewVersion().catch((error: Error) => console.error(plain(`new version: ${error.message}`)))
 }
 
 /** An exchange stops its thread until it is over. With a thread each, a job does not wait for the station of another. */

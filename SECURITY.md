@@ -31,6 +31,8 @@ Only Git commits and files, inside the folder of the job. Altrove checks their n
 
 **The terminal shows what a station prints.** `altrove run` and `ssh` pass it on as it is, with the escape sequences that can change the title, the clipboard or the text on the screen, if your terminal allows it.
 
+**The background sync asks npm for new versions.** Once a day it reads the latest version of the `altrove` package from `registry.npmjs.org`. The request says nothing about you or your projects, and nothing is installed. You can [turn it off](docs/stations.md#updates).
+
 ## What stays on a station
 
 **Some things outlive a job.** The sign-ins of the agents, the conversations, the settings in the kept folders, the package caches and a copy of each repository stay on the station. A hostile job can read them, and can leave something there for the next job. Keep code that you don't trust in a group of stations of its own, such as `untrusted-1`.

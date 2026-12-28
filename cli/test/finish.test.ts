@@ -5,7 +5,7 @@ import { test } from 'node:test'
 import { unsharedEnvFiles } from '../../handoff/src/snapshot.ts'
 import { read, run, world, write } from '../../handoff/test/setup.ts'
 import { finishExchange, keepOtherBranches } from '../finish.ts'
-import { addressOf } from '../workspace.ts'
+import { addressOf, authorOf } from '../workspace.ts'
 
 function copies(repo: string) {
   return run(repo, 'for-each-ref', '--format=%(refname)', 'refs/altrove/discarded/')
@@ -155,4 +155,17 @@ test('a station does not get the password in the address of the remote', (t) => 
     run(macRepo, 'remote', 'set-url', 'origin', full)
     assert.equal(addressOf({ source: macRepo }), shown)
   }
+})
+
+test('a station gets the author that the project has here, if there is one', (t) => {
+  const { macRepo } = world(t)
+
+  run(macRepo, 'config', 'user.name', "Mac O'Name")
+  assert.deepEqual(authorOf({ source: macRepo }), [
+    ['user.name', "Mac O'Name"],
+    ['user.email', 'mac@example.com'],
+  ])
+
+  run(macRepo, 'config', 'user.name', '')
+  assert.deepEqual(authorOf({ source: macRepo }), [['user.email', 'mac@example.com']])
 })

@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs'
 import { basename, join } from 'node:path'
 
 import { WAIT_FOR_SETUP } from '../handoff/src/delivery.ts'
-import { git } from '../handoff/src/git.ts'
+import { git, line } from '../handoff/src/git.ts'
 import { ROOT } from '../handoff/src/root.ts'
 import { GIT_PRIVATE, PRIVATE } from '../handoff/src/ssh.ts'
 import { quote } from '../handoff/src/station.ts'
@@ -72,10 +72,24 @@ export async function checkout(
 
     return `[ -d ${folder}/.git ] || { git init -q ${folder}${addRemote}; }
       git -C ${folder} fetch -q --no-write-fetch-head ${copy} ${baseRefs} +refs/altrove/start:refs/altrove/start
-      git -C ${folder} switch -q --no-track -C ${quote(branch)} refs/altrove/start`
+      git -C ${folder} switch -q --no-track -C ${quote(branch)} refs/altrove/start
+      ${authorOf(repo)
+        .map(([key, value]) => `git -C ${folder} config ${key} ${quote(value)}`)
+        .join('\n')}`
   })
 
   await onStation(saved.station, ['set -e', ...steps].join('\n'))
+}
+
+/**
+ * The author that the repository has here, also when it comes from an `includeIf` for its folder. Without one, Git on the
+ * station refuses to commit and agents make up a name, which `altrove sign` keeps.
+ */
+export function authorOf({ source }: Pick<SavedRepo, 'source'>): [key: string, value: string][] {
+  return ['user.name', 'user.email'].flatMap((key): [string, string][] => {
+    const value = line(source, ['config', '--get', key], { ok: [0, 1] })
+    return value ? [[key, value]] : []
+  })
 }
 
 /** The address of the remote, without the password that it can hold. */

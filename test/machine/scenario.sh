@@ -126,6 +126,7 @@ check "the image, the script and the rules are there" altrove run 'cat /opt/made
 altrove run 'echo from the station > theirs'; echo from here > mine
 check "sync" altrove sync
 check "both sides have both files" bash -c 'cat theirs && altrove run cat mine'
+check "the station commits with the author of this computer" bash -c 'altrove run git var GIT_AUTHOR_IDENT | grep -q "^Me <me@example.com>"'
 refuses "it does not end with work that is not committed" UNCOMMITTED_CHANGES altrove done
 git add .; git commit -qm two; altrove run 'touch ~/notes; sudo touch /opt/left; docker volume create left'
 refuses "nor with files outside the project" WORK_ON_STATION altrove done

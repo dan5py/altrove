@@ -64,7 +64,7 @@ If you and the agent changed the same lines, nothing is touched and you get a no
 
 ### Signatures
 
-Commits made on a station are not signed. `altrove sign` signs the ones on your branch that no remote has yet. Run it in the folder of the job, before `altrove done`. The repository needs at least one branch fetched from a remote.
+Commits made on a station have the name and email that Git uses for the project on your computer, but they are not signed. `altrove sign` signs the ones on your branch that no remote has yet. Run it in the folder of the job, before `altrove done`. The repository needs at least one branch fetched from a remote.
 
 ## Work on a station without a job
 

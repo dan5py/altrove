@@ -21,6 +21,7 @@ process.env.PATH = home
 delete process.env.ALTROVE_CONFIG
 
 const { newVersion, tellOfNewVersion } = await import('../new-version.ts')
+const { updateAll } = await import('../update.ts')
 
 const STATE = join(home, '.local/state/altrove')
 const SETTINGS = join(home, '.config/altrove')
@@ -83,6 +84,25 @@ test('asks npm once a day, and notifies once for each version', async (t) => {
 
   assert.equal(newVersion('0.2.1'), '0.3.1')
   assert.equal(newVersion('0.3.1'), undefined, 'after the update')
+})
+
+test('update says that the package is behind', async (t) => {
+  npm(t).registry.latest = '0.3.0'
+  await tellOfNewVersion('0.2.1')
+
+  // `ssh` is not in PATH: the node fails, and nothing is updated.
+  const nodes = { off: { ssh: 'node-off' } }
+  writeFileSync(join(SETTINGS, 'config.json'), JSON.stringify({ nodes }))
+
+  const statesOf = async (here: string) =>
+    (await updateAll(here)).map(({ what, state }) => [what, state])
+
+  const others = [
+    ['background sync', 'current'],
+    ['node off', 'failed'],
+  ]
+  assert.deepEqual(await statesOf('0.2.1'), [['package', 'behind'], ...others])
+  assert.deepEqual(await statesOf('0.3.0'), others)
 })
 
 for (const latest of ['0.2.1', '0.2.0', '0.3.0-beta.1']) {

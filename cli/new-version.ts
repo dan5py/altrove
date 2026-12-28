@@ -12,6 +12,9 @@ import { ageOf, isRelease, VERSION } from './versions.ts'
 const LATEST = 'https://registry.npmjs.org/altrove/latest'
 const DAY_MS = 24 * 60 * 60_000
 
+export const HOW_TO_UPDATE =
+  'update the package, then run altrove update: https://github.com/dan5py/altrove/blob/main/docs/stations.md#updates'
+
 const STATE = join(homedir(), '.local/state/altrove/new-version.json')
 const State = z.object({ checkedAt: z.number(), latest: z.string() })
 

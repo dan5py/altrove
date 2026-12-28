@@ -26,7 +26,7 @@ It applies at once, even during a job. While a station is not free, you can rais
 
 The [releases](https://github.com/dan5py/altrove/releases) say what is new. Versions follow [Semantic Versioning](https://semver.org): before 1.0.0, a minor version can have breaking changes.
 
-The background sync asks npm once a day if there is a newer version, and sends one notification for each. `altrove doctor` shows what it found. Nothing updates by itself. To turn this off, add `"updateCheck": false` to `~/.config/altrove/config.json`.
+The background sync asks npm once a day if there is a newer version, and sends one notification for each. `altrove doctor` and `altrove update` show what it found. Nothing updates by itself. To turn this off, add `"updateCheck": false` to `~/.config/altrove/config.json`.
 
 Update the package with the package manager that installed it, then the rest with `altrove update`:
 

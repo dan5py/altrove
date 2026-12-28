@@ -3,7 +3,7 @@ import { z } from 'zod'
 
 import { knownNodes } from './config.ts'
 import { isAlive, load } from './jobs.ts'
-import { newVersion } from './new-version.ts'
+import { HOW_TO_UPDATE, newVersion } from './new-version.ts'
 import { hasAlias, statusOf } from './node.ts'
 import type { NodeStatus, StationInfo } from './node.ts'
 import { ageOfNode } from './revision.ts'
@@ -92,11 +92,7 @@ function checkVersion(): Finding {
   const newer = newVersion()
   if (!newer) return good('Altrove', VERSION)
 
-  return canWait(
-    'Altrove',
-    `${VERSION}, older than the latest (${newer})`,
-    'update the package, then run altrove update: https://github.com/dan5py/altrove/blob/main/docs/stations.md#updates'
-  )
+  return canWait('Altrove', `${VERSION}, older than the latest (${newer})`, HOW_TO_UPDATE)
 }
 
 async function checkService(): Promise<Finding> {

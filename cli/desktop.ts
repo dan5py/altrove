@@ -11,13 +11,13 @@ const NOTICES = join(STATE, 'notices')
 
 /**
  * A desktop notification, for what cannot wait until he looks at the log. With the app, a click opens `folder`, or T3
- * Code without one.
+ * Code without one. The app replaces the last notification about the same `subject`, usually a station.
  */
-export function notify(station: string, title: string, text: string, folder?: string): void {
+export function notify(subject: string, title: string, text: string, folder?: string): void {
   const app = installedApp()
 
   if (app) {
-    notifyWithApp(app, { station, title, text, folder })
+    notifyWithApp(app, { station: subject, title, text, folder })
     return
   }
 

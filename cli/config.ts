@@ -16,6 +16,8 @@ const Node = z.object({
 const Config = z.looseObject({
   /** The machines that host stations. */
   nodes: z.record(z.string(), Node).default({}),
+  /** Whether the background sync asks npm for a newer Altrove. */
+  updateCheck: z.boolean().default(true),
 })
 
 export type Node = z.output<typeof Node>
@@ -28,9 +30,11 @@ export const RULES = join(homedir(), '.config/altrove/rules.md')
 const CONFIG = process.env.ALTROVE_CONFIG ?? join(homedir(), '.config/altrove/config.json')
 const GROUPS = join(homedir(), '.local/state/altrove/projects.json')
 
-const readConfig = () => readJson(CONFIG, Config, { nodes: {} })
+const readConfig = () => readJson(CONFIG, Config, { nodes: {}, updateCheck: true })
 
 export const knownNodes = (): Record<string, Node> => readConfig().nodes
+
+export const looksForNewVersions = (): boolean => readConfig().updateCheck
 
 /** The same for what cannot go on without one. */
 export function nodes(): Record<string, Node> {

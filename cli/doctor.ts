@@ -3,6 +3,7 @@ import { z } from 'zod'
 
 import { knownNodes } from './config.ts'
 import { isAlive, load } from './jobs.ts'
+import { HOW_TO_UPDATE, newVersion } from './new-version.ts'
 import { hasAlias, statusOf } from './node.ts'
 import type { NodeStatus, StationInfo } from './node.ts'
 import { ageOfNode } from './revision.ts'
@@ -77,7 +78,7 @@ async function checkComputer(): Promise<Check[]> {
   const isNew = !Object.keys(knownNodes()).length
 
   return at('This computer', [
-    good('Altrove', VERSION),
+    checkVersion(),
     isAtLeast(node, 24, 0)
       ? good('Node.js', node)
       : bad('Node.js', node, 'upgrade to Node 24 or newer'),
@@ -85,6 +86,13 @@ async function checkComputer(): Promise<Check[]> {
     await checkService(),
     ...(isNew ? [first] : []),
   ])
+}
+
+function checkVersion(): Finding {
+  const newer = newVersion()
+  if (!newer) return good('Altrove', VERSION)
+
+  return canWait('Altrove', `${VERSION}, older than the latest (${newer})`, HOW_TO_UPDATE)
 }
 
 async function checkService(): Promise<Finding> {

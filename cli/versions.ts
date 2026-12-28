@@ -43,7 +43,8 @@ export function isAtLeast(version: string, major: number, minor: number): boolea
   return foundMajor > major || (foundMajor === major && foundMinor >= minor)
 }
 
-const isRelease = (version: string) => /^\d+\.\d+\.\d+$/.test(version)
+/** A clone has no release number, and a channel such as `-beta.1` does not count. */
+export const isRelease = (version: string) => /^\d+\.\d+\.\d+$/.test(version)
 
 /** Whether another part of Altrove is older or newer. Nothing if they are equal, or if one of the two is not a release. */
 export function ageOf(there: string, here = VERSION): 'older' | 'newer' | undefined {

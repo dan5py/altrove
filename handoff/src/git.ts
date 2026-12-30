@@ -27,6 +27,10 @@ const SAFE = [
   'core.checkStat=default',
   '-c',
   'core.ignoreStat=false',
+  // After a fetch Git would clean the repository in the background, and remove folders where the next command is about to
+  // write. The commands of the user and of the agent still clean it.
+  '-c',
+  'maintenance.auto=false',
 ]
 
 export function git(

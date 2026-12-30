@@ -26,7 +26,8 @@ process.on('exit', () => rmSync(process.env.ALTROVE_STATE!, { recursive: true, f
 let template: string | undefined
 
 export function run(repo: string, ...args: string[]) {
-  return execFileSync('git', ['-C', repo, ...args], {
+  // The cleaning that Git starts in the background can make the next command fail: see git.ts.
+  return execFileSync('git', ['-c', 'maintenance.auto=false', '-C', repo, ...args], {
     encoding: 'utf8',
     stdio: ['ignore', 'pipe', 'pipe'],
   }).trimEnd()

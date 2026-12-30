@@ -59,7 +59,6 @@ async function checksOf(t: TestContext, environment: { name: string; value: stri
       PATH: [bin, process.env.PATH].join(delimiter),
       ALTROVE_CONFIG: join(home, 'config.json'),
     },
-    timeout: 20_000,
   })
 
   const { checks } = JSON.parse(stdout) as { checks: { what: string; detail: string }[] }

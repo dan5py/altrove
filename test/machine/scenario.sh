@@ -157,6 +157,7 @@ check "the first one is as it was" bash -c 'cd ~/app.lab-2 && ssh lab-1 docker v
 refuses "nor can it be removed" ORDER_REFUSED altrove remove lab-1 --confirm lab-1
 check "hold" altrove hold lab-1
 check "the list shows it" bash -c 'altrove list --json | grep -q "\"held\""'
+check "and since when" bash -c 'altrove list --json | tr -d " \n" | grep -q "\"state\":\"held\",\"startedAt\":\"20[0-9T:.-]*Z\""'
 refuses "no job takes it by name" STATION_HELD bash -c 'cd ~/app && altrove job feat/four --on lab-1 "$@"' -
 refuses "it cannot be removed" ORDER_REFUSED altrove remove lab-1 --confirm lab-1
 refuses "a station with a job cannot be on hold" HAS_JOB altrove hold lab-2

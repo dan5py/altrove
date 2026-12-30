@@ -17,6 +17,7 @@
 # What the node remembers of a station, in its Incus configuration:
 #   user.station-state     clean, cleaning, used or failed; nothing means used
 #   user.station-held      true if it is used by hand and not by a job. Counts only while the state is used
+#   user.station-held-since  when that began, in UTC. Counts only while held does, and older holds do not have it
 #   user.station-error     why it failed
 #   user.station-emptied   true from the stop until the new T3 answers: there is no work left to check
 #   user.station-hostkey   public SSH host key, read at the last reset
@@ -196,7 +197,8 @@ hold)
   take
   # One that is used and not on hold has a job, maybe of another computer. What is in the station does not matter.
   [[ $state = clean || -n $held ]] || die "Station $name is not free (state: $state)"
-  patch user.station-state=used user.station-held=true
+  # The menu bar app reads only dates with milliseconds. A second hold keeps the time of the first.
+  [ -n "$held" ] || patch user.station-state=used user.station-held=true user.station-held-since="$(date -u +%FT%T.%3NZ)"
   ;;
 keys)
   take; [ ! -s /etc/altrove/mac.pub ] || put_keys /etc/altrove/mac.pub

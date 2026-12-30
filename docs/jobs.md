@@ -74,7 +74,7 @@ To use a station by hand, with `ssh` or from T3 Code, put it on hold first:
 altrove hold dev-1
 ```
 
-`altrove list` then shows it as `held` on all your computers, and no job takes it. Nothing syncs with your computer: push your work, or copy it. The station must have no job, but you can hold one where you are already working by hand.
+`altrove list` then shows it as `held` on all your computers, with the time since the hold, and no job takes it. Nothing syncs with your computer: push your work, or copy it. The station must have no job, but you can hold one where you are already working by hand.
 
 `altrove done dev-1` frees the station and empties it. It refuses if the station is off, if an agent is working or has queued messages, or if it finds repositories with work to save, files in the home folder, or containers and volumes that you made. Save or delete them on the station: `--discard` has no effect here.
 

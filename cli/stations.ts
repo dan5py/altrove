@@ -37,7 +37,7 @@ const StationLine = Limits.extend({
   project: z.string().optional(),
   branches: z.array(z.string()).optional(),
   folder: z.string().optional(),
-  startedAt: z.string().optional().describe('When the job started, in UTC'),
+  startedAt: z.string().optional().describe('When the job or the hold started, in UTC'),
   waiting: z
     .string()
     .optional()
@@ -76,7 +76,7 @@ export async function listStations(withResources = false): Promise<z.output<type
     const resources = withResources ? { cpus, memory, disk } : {}
     const job = jobs.find((candidate) => candidate.station === name)
 
-    const work = job ? workOf(job, syncing) : { state: idleState(station) }
+    const work = job ? workOf(job, syncing) : withoutJob(station)
 
     return { name, node, running, ...resources, ...work }
   })
@@ -84,15 +84,20 @@ export async function listStations(withResources = false): Promise<z.output<type
   return { stations, silent, syncing }
 }
 
-function idleState({ state, held }: StationInfo): StationLine['state'] {
-  if (held) return 'held'
-
-  return ({ clean: 'free', cleaning: 'emptying', used: 'unassigned', failed: 'failed' } as const)[
-    state
-  ]
-}
-
 type Work = Omit<StationLine, 'name' | 'node' | 'running' | keyof Limits>
+
+function withoutJob({ state, held, heldSince }: StationInfo): Work {
+  if (held) return { state: 'held', startedAt: heldSince ?? undefined }
+
+  const states = {
+    clean: 'free',
+    cleaning: 'emptying',
+    used: 'unassigned',
+    failed: 'failed',
+  } as const
+
+  return { state: states[state] }
+}
 
 function workOf(job: SavedJob, syncing: boolean): Work {
   const { project, starting, finishing, mac, repos, startedAt, install } = job

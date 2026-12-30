@@ -56,7 +56,7 @@ The header of `gate` lists all commands. None of them can discard work. On the n
 
 A reset stops if the station holds work that exists nowhere else. `guard.sh` describes what it looks for. It does not see files in `/tmp` outside a repository, files ignored by Git other than `.env*`, files outside the visible part of the home folder, or agents started by hand in a terminal. Containers and Docker volumes stop the reset of a station without a job, but not the end of a job. It never sees a database outside Docker.
 
-`status` reports a state for each station: `clean`, `cleaning`, `used` or `failed`. A station on hold is `used`, with `held` set to true. The log of a background reset is in `journalctl -u altrove-later-NAME`.
+`status` reports a state for each station: `clean`, `cleaning`, `used` or `failed`. A station on hold is `used`, with `held` set to true and the start of the hold in `heldSince`. The log of a background reset is in `journalctl -u altrove-later-NAME`.
 
 ## Limits of a station
 

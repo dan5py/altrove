@@ -176,6 +176,7 @@ private struct StationRow: View {
       Button("Clean Up") { stations.end(station) }.controlSize(.small)
     } else {
       Text(station.status).font(.callout).foregroundStyle(.secondary)
+      if station.state == .held, let started = station.started { Elapsed(since: started) }
       if station.state == .free { newJob }
     }
   }
@@ -245,7 +246,7 @@ private struct StationRow: View {
   }
 }
 
-/// How long a job has been there.
+/// How long a job or a hold has been there.
 private struct Elapsed: View {
   let since: Date
 

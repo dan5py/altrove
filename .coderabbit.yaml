@@ -1,0 +1,23 @@
+# yaml-language-server: $schema=https://coderabbit.ai/integrations/schema.v2.json
+reviews:
+  # The description of a pull request is written by its author.
+  high_level_summary: false
+  sequence_diagrams: false
+  suggested_reviewers: false
+  path_instructions:
+    - path: node/**
+      instructions: |
+        Some of these scripts run as root on the node, which hosts all the stations, such as `gate` and `station`. Others
+        run inside a station or a build container, such as `guard.sh`. The header of each file says where.
+
+        Untrusted input is what a station answers, because its agents can use sudo, the project recipes sent to
+        `gate image`, and `SSH_ORIGINAL_COMMAND`. Flag any use of them on the node without a check of their shape. What a
+        station answers also needs a limit in time and size.
+
+        Flag first a change that lets `station` rebuild or delete a station that can hold work before `check` has passed,
+        or that lets `guard.sh` print `clean` after one of its checks failed. Only `station reset --discard` can skip
+        `check`, and `gate` must never pass that option.
+issue_enrichment:
+  # Explicit, because the documentation and the schema disagree on the default.
+  auto_enrich:
+    enabled: false

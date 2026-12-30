@@ -49,7 +49,7 @@ describe() {
        sshPort: ((.devices.ssh.listen // "") | split(":") | last // "" | if . == "" then null else tonumber end),
        cpus: .config["limits.cpu"], memory: .config["limits.memory"], disk: .devices.root.size,
        state: (if $cut then "failed" else $state end),
-       held: ($state == "used" and .config["user.station-held"] == "true")}
+       held: ($state == "used" and .config["user.station-held"] == "true"), heldSince: .config["user.station-held-since"]}
       + (if $cut then {reason: "the reset was cut short"} elif $state == "failed" then {reason: .config["user.station-error"]} else {} end)
       + (if $only == "" then {} else {hostKey: (.config["user.station-hostkey"] // "")} end)]' <<<"$all"
 }

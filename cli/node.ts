@@ -25,6 +25,8 @@ const StationInfo = Limits.extend({
   state: z.enum(['clean', 'cleaning', 'used', 'failed']),
   /** Used by hand, with `altrove hold`. A node that was not updated leaves it out. */
   held: z.boolean().default(false),
+  /** In UTC. Counts only while `held` is true. Missing if the hold is older than this field. */
+  heldSince: z.string().nullish(),
 })
 
 const ImageState = z.enum(['built', 'building', 'failed'])

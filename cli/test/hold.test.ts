@@ -18,7 +18,7 @@ const free = {
   held: false,
 }
 
-const held = { ...free, state: 'used', held: true }
+const held = { ...free, state: 'used', held: true, heldSince: '2026-01-02T03:04:05.678Z' }
 const ofAnotherComputer = { ...free, state: 'used' }
 
 const job = {
@@ -86,9 +86,10 @@ describe('hold', { concurrency: true }, () => {
     assert.deepEqual(orders, [])
   })
 
-  test('list shows a station on hold', async (t) => {
+  test('list shows a station on hold, and since when', async (t) => {
     const { answer } = await altrove(t, ['list'], { station: held })
     assert.equal(answer.stations[0].state, 'held')
+    assert.equal(answer.stations[0].startedAt, held.heldSince)
   })
 
   test('done has the node check and empty a station on hold', async (t) => {

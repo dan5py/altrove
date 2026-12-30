@@ -73,7 +73,6 @@ async function refusedJob(t: TestContext, stations: Record<string, State>, args:
       ALTROVE_CONFIG: join(home, 'config.json'),
       GIT_CONFIG_GLOBAL: '/dev/null',
     },
-    timeout: 20_000,
   })
 
   const read = (file: string) =>

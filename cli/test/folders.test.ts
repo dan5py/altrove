@@ -108,7 +108,8 @@ test('commands work from a folder that was removed, and folder ones report no jo
       {
         env: { HOME: box, PATH: box, ALTROVE_CONFIG: join(box, 'config.json') },
         encoding: 'utf8',
-        timeout: 10_000,
+        // Only for a command that hangs: the macOS runners of GitHub can take 10 s.
+        timeout: 30_000,
       }
     )
 

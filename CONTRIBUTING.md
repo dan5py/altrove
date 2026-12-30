@@ -47,7 +47,7 @@ node test/machine/run.ts ubuntu-24.04
 
 It needs QEMU, Docker and about 20 GB of disk, and takes 6 to 10 minutes. To reuse `station-base` across local runs and cut that to about 4 minutes, save it once with `EXPORT_BASE=/tmp/station-base.tar.zst` and pass `BASE_IMAGE=/tmp/station-base.tar.zst` on later runs. Pass `node`, `jobs` or `multi` as a second argument to run only one part, in about 2 minutes with `BASE_IMAGE`.
 
-On pull requests that touch code, GitHub runs the three parts in parallel on Ubuntu 26.04 with a cached `station-base`, and on all three distributions when `node`, the machine test or the workflow changes (building `station-base` from scratch when `node/image` or `node/install` changes). Pushes to `main` and the nightly run test all three distributions.
+On pull requests that touch code, GitHub runs the three parts in parallel on Ubuntu 26.04 with a cached `station-base`, and on all three distributions when `node`, the machine test or the workflow changes (building `station-base` from scratch when `node/image` or `node/install` changes). The nightly run tests all three distributions, and nothing runs after a merge. To test `main` sooner, for example before a big release, choose **Actions > Check > Run workflow**.
 
 ## Build the menu bar app
 

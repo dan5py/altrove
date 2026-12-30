@@ -1,8 +1,7 @@
 name: Check
 
+# Not after a merge: the pull request has already tested its changes merged into `main`, and the night tests the rest.
 on:
-  push:
-    branches: [main]
   pull_request:
   workflow_dispatch:
   # The nodes download the newest T3 Code, agents and tools, which can break without a change here.
@@ -40,8 +39,6 @@ jobs:
         env:
           EVENT: ${{ github.event_name }}
           PR_BASE: ${{ github.event.pull_request.base.sha }}
-          PUSH_BEFORE: ${{ github.event.before }}
-          HEAD_SHA: ${{ github.sha }}
         run: |
           set -euo pipefail
           all_distros_json='["ubuntu-24.04","ubuntu-26.04","debian-13"]'
@@ -58,25 +55,8 @@ jobs:
             } >> "$GITHUB_OUTPUT"
           }
 
-          if [ "$EVENT" != pull_request ] && [ "$EVENT" != push ]; then
+          if [ "$EVENT" != pull_request ]; then
             write_out true true "$all_distros_json" true
-            exit 0
-          fi
-
-          if [ "$EVENT" = push ]; then
-            real_base=true
-            if [ -n "$PUSH_BEFORE" ] && [[ "$PUSH_BEFORE" != 0000000000000000000000000000000000000000 ]] &&
-              git cat-file -e "$PUSH_BEFORE^{commit}" 2>/dev/null &&
-              files=$(git -c core.quotePath=false diff --name-only --no-renames "$PUSH_BEFORE" "$HEAD_SHA"); then
-              real_base=false
-              while IFS= read -r file; do
-                [ -n "$file" ] || continue
-                case "$file" in
-                  node/image/*|node/install) real_base=true ;;
-                esac
-              done <<< "$files"
-            fi
-            write_out true true "$all_distros_json" "$real_base"
             exit 0
           fi
 
@@ -96,7 +76,7 @@ jobs:
           while IFS= read -r file; do
             [ -n "$file" ] || continue
             case "$file" in
-              README.md|CONTRIBUTING.md|AGENTS.md|SECURITY.md|CODE_OF_CONDUCT.md|LICENSE|docs/*|assets/*|.editorconfig|.gitignore|.vscode/*|.github/ISSUE_TEMPLATE/*|.github/pull_request_template.md|.github/release.yml)
+              README.md|CONTRIBUTING.md|AGENTS.md|SECURITY.md|CODE_OF_CONDUCT.md|LICENSE|docs/*|assets/*|.editorconfig|.gitignore|.coderabbit.yaml|.vscode/*|.github/ISSUE_TEMPLATE/*|.github/pull_request_template.md|.github/release.yml)
                 ;;
               cli/test/*|handoff/test/*|test/install.sh|lint/*|oxlint.config.ts|oxfmt.config.ts|tsconfig.json|scripts/test.js|mac/*|.github/workflows/release.yml)
                 code=true
@@ -201,7 +181,7 @@ jobs:
           node-version: 24
           cache: pnpm
       - run: pnpm install --frozen-lockfile
-      # Read-only restore; only pushes to main and nightly runs save this cache.
+      # Read-only restore; only the runs on `main`, at night or by hand, save this cache.
       - name: Restore cached station-base
         id: base-cache
         if: needs.changes.outputs.real_base != 'true'

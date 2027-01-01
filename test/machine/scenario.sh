@@ -96,16 +96,19 @@ check "a second one like it" altrove create lab-2 --no-link
 check "it has the same limits" bash -c 'altrove list --resources --json | tr -d " \n" | grep -q "\"name\":\"lab-2\".*\"cpus\":\"2\",\"memory\":\"2GiB\",\"disk\":\"15GiB\""'
 check "resize" altrove resize lab-1 --memory 3 --cpus 3
 check "it can use swap" bash -c '[ "$(ssh lab-1 cat /sys/fs/cgroup/memory.swap.max)" = 4294967296 ]'
-out_of_memory() { ssh -i ~/.ssh/id_ed25519_altrove_nodes altrove-home status | tr -d ' \n' | grep -q '"outOfMemory":true'; }
-enough_memory() { ! out_of_memory; }
-check "it has enough memory" enough_memory
+out_of_memory() {
+  [ "$(ssh -i ~/.ssh/id_ed25519_altrove_nodes altrove-home status |
+    node -p 'JSON.parse(fs.readFileSync(0)).stations.find(({ name }) => name === "lab-1").outOfMemory')" = "$1" ]
+}
+check "it has enough memory" out_of_memory false
 # More than its limit, all of it in use, so that it goes in and out of swap.
 ssh lab-1 "sudo systemd-run --quiet --unit=fill python3 -c 'a = bytearray(4 << 30)
 while True:
   for i in range(0, len(a), 4096): a[i] = 1'"
-for _ in $(seq 45); do out_of_memory && break; sleep 2; done
-check "the node sees when it does not" out_of_memory
-ssh lab-1 sudo systemctl stop fill || true   # Linux can have killed it
+for _ in $(seq 45); do out_of_memory true && break; sleep 2; done
+check "the node sees when it does not" out_of_memory true
+# From the machine, because the station can be too slow to answer. The brackets keep pkill from finding itself.
+check "the program that fills it stops" ssh machine 'sudo pkill -KILL -f "[b]ytearray"'
 check "Docker works inside" ssh lab-1 'docker run --rm hello-world'
 check "the agents are there" ssh lab-1 'bash -lc "claude --version && codex --version && t3 --version"'
 check "the connectors of claude.ai are off" ssh lab-1 'jq -e .disableClaudeAiConnectors /etc/claude-code/managed-settings.json'

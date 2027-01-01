@@ -40,7 +40,7 @@ interrupted() {
 out_of_memory() {
   local group=/sys/fs/cgroup/lxc.payload.$1 limit used
   { limit=$(<"$group/memory.max") && used=$(<"$group/memory.current"); } 2>/dev/null || return 1
-  [[ $limit != max ]] && ((used * 10 >= limit * 9)) || return 1
+  [[ $limit =~ ^[1-9][0-9]*$ ]] && ((used * 10 >= limit * 9)) || return 1
   awk -F '[ =]' '$1 == "full" && $5 >= 10 { found = 1 } END { exit !found }' "$group/memory.pressure" 2>/dev/null
 }
 describe() {

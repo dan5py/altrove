@@ -2,7 +2,7 @@ import { existsSync } from 'node:fs'
 import { z } from 'zod'
 
 import { knownNodes } from './config.ts'
-import { isAlive, load } from './jobs.ts'
+import { active, isAlive, load } from './jobs.ts'
 import { HOW_TO_UPDATE, newVersion } from './new-version.ts'
 import { hasAlias, statusOf } from './node.ts'
 import type { NodeStatus, StationInfo } from './node.ts'
@@ -198,7 +198,7 @@ async function checkStation(
           ),
         ]
       : []
-  if (!running) return failed.length ? failed : [good('status', 'off')]
+  if (!running) return failed.length ? failed : [checkStopped(name)]
   if (!hasAlias(name)) {
     return [...failed, canWait('status', 'not linked to this computer', `altrove link ${name}`)]
   }
@@ -208,6 +208,14 @@ async function checkStation(
   } catch (error) {
     return [...failed, unreachable('status', error)]
   }
+}
+
+function checkStopped(name: string): Finding {
+  const hasJob = load().some((job) => job.station === name && active(job))
+
+  return hasJob
+    ? bad('status', 'off during a job, so nothing syncs', `altrove start ${name}`)
+    : good('status', 'off')
 }
 
 /**

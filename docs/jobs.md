@@ -58,6 +58,8 @@ Files ignored by Git never travel, and neither do `.env` files that are not in a
 
 `altrove sync` syncs now, and `altrove log` shows what the background sync did last.
 
+If a station is off or does not answer for two minutes during a job, you get a notification. You get none if its node does not answer either, which usually means that your computer is offline.
+
 ### Conflicts
 
 If you and the agent changed the same lines, nothing is touched and you get a notification. `altrove sync` shows the files and the command to compare the two versions. Edit your version in the worktree until it is right, then run `altrove resolve`: it keeps your lines where the two collide, and everything else from both sides. If both sides have new commits, yours stay on the branch and the agent's get a branch of their own.

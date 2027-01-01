@@ -18,6 +18,7 @@ import { plain } from './layout.ts'
 import { tellOfNewVersion } from './new-version.ts'
 import { asProblem } from './problem.ts'
 import { noteRevision } from './service.ts'
+import { followSilence } from './silence.ts'
 import { waitForSetup } from './workspace.ts'
 
 /** Editors and formatters write a file more than once. */
@@ -59,6 +60,7 @@ interface Watched {
   hurryUntil: number
   following: ChildProcess | undefined
   followedAt: number
+  noteSilence: ReturnType<typeof followSilence>
   /** The last thing written in the log. */
   shown: string
   gitFiles: Map<string, { files: string[]; seen: string }>
@@ -166,6 +168,7 @@ function keepWatching(saved: SavedJob): void {
     hurryUntil: 0,
     following: undefined,
     followedAt: 0,
+    noteSilence: followSilence(saved.station),
     shown: '',
     gitFiles: new Map(),
   }
@@ -299,7 +302,7 @@ function exchangeAndTell(state: Watched): void {
     news = exchange(state)
   } catch (error) {
     const { message } = error as Error
-    news = { text: `error: ${message}`, conflicts: [] }
+    news = { text: `error: ${message}`, conflicts: [], isUnreachable: false }
     noteFailure(saved, message)
   }
 
@@ -309,7 +312,14 @@ function exchangeAndTell(state: Watched): void {
   state.checkedAt = Date.now()
 
   // The job ended meanwhile, and its station is being emptied.
-  if (!isCurrent(saved) || news.text === state.shown) return
+  if (!isCurrent(saved)) return
+
+  // An error here must not end the thread, which would stop the exchange.
+  state
+    .noteSilence(news.isUnreachable)
+    .catch((error: Error) => console.error(plain(`${saved.station}: ${error.message}`)))
+
+  if (news.text === state.shown) return
 
   if (news.conflicts.length) {
     notify(
@@ -333,6 +343,7 @@ interface News {
   text: string
   /** The repositories that have one. */
   conflicts: string[]
+  isUnreachable: boolean
 }
 
 function exchange(state: Watched): News | undefined {
@@ -370,7 +381,13 @@ function exchange(state: Watched): News | undefined {
   const outcomes = outcomesOf(saved, results)
   const conflicts = outcomes.filter((outcome) => outcome.state === 'conflict')
 
-  return { text: summaryOf(outcomes), conflicts: conflicts.map(({ name }) => name) }
+  return {
+    text: summaryOf(outcomes),
+    conflicts: conflicts.map(({ name }) => name),
+    isUnreachable: Object.values(results).some(
+      (result) => result.state === 'waiting' && result.isUnreachable
+    ),
+  }
 }
 
 /** Commits, `git add` and branch changes leave no trace in the worktree, only in these files. */

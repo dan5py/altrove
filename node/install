@@ -235,7 +235,9 @@ incus profile device set station eth0 security.ipv4_filtering=true security.ipv6
 incus profile set station limits.processes=20000
 # With a limit on the memory and no size here, Incus turns swap off for the station. When its memory fills up, Linux then
 # keeps dropping the code of the running programs and reading it again: nothing is killed, and the station stops answering.
-incus profile set station limits.memory.swap=4GiB
+# Before 7.0.1 Incus applies it to the stations that are running, then fails on swappiness, which cgroup v2 does not have.
+# The profile is saved by then, so the second time there is nothing left to apply. Any other error comes back.
+incus profile set station limits.memory.swap=4GiB || incus profile set station limits.memory.swap=4GiB
 finish "stations isolated, internet only"
 
 # --- Other firewalls of the machine

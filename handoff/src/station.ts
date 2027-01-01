@@ -17,6 +17,8 @@ import { PRIVATE } from './ssh.ts'
 export interface Unavailable {
   unavailable: string
   agent?: Agent | undefined
+  /** Nothing came back from the station, not even a refusal. */
+  isUnreachable?: boolean
 }
 
 /** `asking`: its turn goes on only after an answer in T3 Code. */
@@ -341,7 +343,10 @@ export function sshStation(host: string, workspace: string): Station {
       run = installed.code === 0 ? send() : installed
     }
 
-    if (run.code === 255) return { unavailable: `${host} unreachable: ${run.err}` }
+    if (run.code === 255) {
+      return { unavailable: `${host} unreachable: ${run.err}`, isUnreachable: true }
+    }
+
     if (run.code === LOCKED) {
       return { unavailable: 'an agent is starting, or another sync is running' }
     }

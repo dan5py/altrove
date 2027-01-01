@@ -27,7 +27,7 @@ export interface Job {
 
 export type RepoResult =
   | { state: 'aligned' | 'to-mac' | 'to-station' | 'merged' }
-  | { state: 'waiting'; reason: string; agent?: Agent | undefined }
+  | { state: 'waiting'; reason: string; agent?: Agent | undefined; isUnreachable?: boolean }
   | {
       state: 'conflict'
       kind: 'history' | 'files' | 'would-overwrite' | 'branch'
@@ -366,11 +366,12 @@ function deliver(job: Job, deliveries: Delivery[], isStuck: boolean): JobResult 
   return results
 }
 
-function waitingFor({ unavailable, agent }: Unavailable): RepoResult {
+function waitingFor({ unavailable, agent, isUnreachable }: Unavailable): RepoResult {
   return {
     state: 'waiting',
     reason: unavailable,
     agent,
+    isUnreachable: !!isUnreachable,
   }
 }
 

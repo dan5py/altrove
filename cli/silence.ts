@@ -40,7 +40,7 @@ async function tell(name: string): Promise<boolean> {
   if (!placed) return false
 
   if (placed.station.running) {
-    notify(name, `${name} does not answer`, 'Its job does not sync. It may be out of memory')
+    notify(name, `${name} does not answer`, 'It is on, but its job does not sync')
   } else {
     notify(name, `${name} is off`, `Its job does not sync. Run: altrove start ${name}`)
   }

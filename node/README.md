@@ -68,6 +68,8 @@ The disk limit does not cover the kept part. `df` inside the station shows the s
 sudo incus query /1.0/instances/NAME/state | jq .disk.root.total
 ```
 
+Each station can also use up to 4 GiB of the swap of the node, so a short peak of memory slows it down instead of blocking it.
+
 Limits reserve nothing, so together they can exceed what the node has. If the stations then use all its memory, Linux kills processes.
 
 ## Images

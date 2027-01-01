@@ -58,7 +58,7 @@ Files ignored by Git never travel, and neither do `.env` files that are not in a
 
 `altrove sync` syncs now, and `altrove log` shows what the background sync did last.
 
-If a station is off or does not answer for two minutes during a job, you get a notification. You get none if its node does not answer either, which usually means that your computer is offline.
+If a station is off or does not answer for two minutes during a job, you get a notification. It says if the station is out of memory: [`altrove resize`](stations.md#size) can add some at once, without a restart. You get none if its node does not answer either, which usually means that your computer is offline.
 
 ### Conflicts
 

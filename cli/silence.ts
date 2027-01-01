@@ -39,10 +39,18 @@ async function tell(name: string): Promise<boolean> {
   const placed = await place(name).catch(() => undefined)
   if (!placed) return false
 
-  if (placed.station.running) {
-    notify(name, `${name} does not answer`, 'It is on, but its job does not sync')
-  } else {
+  const { running, outOfMemory } = placed.station
+
+  if (!running) {
     notify(name, `${name} is off`, `Its job does not sync. Run: altrove start ${name}`)
+  } else if (outOfMemory) {
+    notify(
+      name,
+      `${name} is out of memory`,
+      'Its job does not sync. Add memory with altrove resize'
+    )
+  } else {
+    notify(name, `${name} does not answer`, 'It is on, but its job does not sync')
   }
 
   return true

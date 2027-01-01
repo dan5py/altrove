@@ -95,6 +95,7 @@ started=$SECONDS; check "create" altrove create lab-1 --memory 2 --disk 15 --cpu
 check "a second one like it" altrove create lab-2 --no-link
 check "it has the same limits" bash -c 'altrove list --resources --json | tr -d " \n" | grep -q "\"name\":\"lab-2\".*\"cpus\":\"2\",\"memory\":\"2GiB\",\"disk\":\"15GiB\""'
 check "resize" altrove resize lab-1 --memory 3 --cpus 3
+check "it can use swap" bash -c '[ "$(ssh lab-1 cat /sys/fs/cgroup/memory.swap.max)" = 4294967296 ]'
 check "Docker works inside" ssh lab-1 'docker run --rm hello-world'
 check "the agents are there" ssh lab-1 'bash -lc "claude --version && codex --version && t3 --version"'
 check "the connectors of claude.ai are off" ssh lab-1 'jq -e .disableClaudeAiConnectors /etc/claude-code/managed-settings.json'

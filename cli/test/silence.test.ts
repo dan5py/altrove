@@ -46,7 +46,7 @@ beforeEach(() => {
 after(() => rmSync(home, { recursive: true, force: true }))
 
 /** What the node says from now on. Without a station it does not answer. */
-function node(answer?: { running: boolean }): void {
+function node(answer?: { running: boolean; outOfMemory?: boolean }): void {
   const status = JSON.stringify({ stations: [{ ...station, ...answer }], images: [] })
   const script = answer ? `echo '${status}'` : 'exit 255'
   writeFileSync(join(home, 'ssh'), `#!/bin/sh\n${script}\n`, { mode: 0o700 })
@@ -90,6 +90,12 @@ test('a station that is on but stuck is told too', async () => {
   node({ running: true })
   await check(followSilence('lab-1'), true, 10, 12)
   assert.deepEqual(titles(), ['lab-1 does not answer'])
+})
+
+test('a station that is out of memory is told as such', async () => {
+  node({ running: true, outOfMemory: true })
+  await check(followSilence('lab-1'), true, 10, 12)
+  assert.deepEqual(titles(), ['lab-1 is out of memory'])
 })
 
 test('with the node silent too nothing is told, until it answers', async () => {

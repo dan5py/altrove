@@ -27,6 +27,8 @@ const StationInfo = Limits.extend({
   held: z.boolean().default(false),
   /** In UTC. Counts only while `held` is true. Missing if the hold is older than this field. */
   heldSince: z.string().nullish(),
+  /** Measured, see `gate`. A node that was not updated leaves it out. */
+  outOfMemory: z.boolean().default(false),
 })
 
 const ImageState = z.enum(['built', 'building', 'failed'])

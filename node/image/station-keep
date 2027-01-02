@@ -29,6 +29,11 @@ done
 chmod 700 $H/.ssh $H/.local/share/keyrings
 chown $U:$U $H/.config $H/.local $H/.local/share /keep/home /keep/home/.config /keep/home/.config/systemd /keep/home/.local /keep/home/.local/share
 
+# The token of Claude Code, in a file of its own because agents open and edit ~/.claude/settings.json. Mounted and not
+# linked: Claude Code warns about a link that leaves /etc/claude-code.
+[ -e /keep/claude-sign-in.json ] || install -m 600 -o $U -g $U /dev/null /keep/claude-sign-in.json
+mount --bind /keep/claude-sign-in.json /etc/claude-code/managed-settings.d/10-sign-in.json
+
 # Folders that T3 keeps next to its state but that hold code: back to the disposable disk.
 for d in worktrees projects scratch caches; do
   install -d -o $U -g $U "/var/lib/station/t3/$d" "$H/.t3/$d"

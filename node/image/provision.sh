@@ -36,7 +36,16 @@ mkdir -p /etc/environment.d; grep -v '^PATH=' /etc/environment > /etc/environmen
 # A sign-in brings what is connected to the account, such as the mailbox of the user: the connectors of claude.ai and the
 # apps of ChatGPT. An agent has root here and can turn them on again: this is for the ones that would use them by mistake,
 # or because a text told them to.
-install -d /etc/claude-code; echo '{ "disableClaudeAiConnectors": true }' > /etc/claude-code/managed-settings.json
+# Claude Code merges these files in order of name, and the last value wins: the policy comes after the sign-in, which the
+# user of the station can write. station-keep mounts the sign-in over the empty file.
+policy=/etc/claude-code/managed-settings.d; install -d $policy; : > $policy/10-sign-in.json
+# The rule stops the file tools of Claude and commands like cat, so that the token is not printed by mistake.
+cat > $policy/90-policy.json <<'X'
+{
+  "disableClaudeAiConnectors": true,
+  "permissions": { "deny": ["Read(//etc/claude-code/managed-settings.d/10-sign-in.json)", "Read(//keep/claude-sign-in.json)"] }
+}
+X
 # Only a default: `codex features enable apps` wins, and stays after a reset.
 install -d /etc/codex; printf '[features]\napps = false\n' > /etc/codex/config.toml
 

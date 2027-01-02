@@ -111,7 +111,7 @@ check "the node sees when it does not" out_of_memory true
 check "the program that fills it stops" ssh machine 'sudo pkill -KILL -f "[b]ytearray"'
 check "Docker works inside" ssh lab-1 'docker run --rm hello-world'
 check "the agents are there" ssh lab-1 'bash -lc "claude --version && codex --version && t3 --version"'
-check "the connectors of claude.ai are off" ssh lab-1 'jq -e .disableClaudeAiConnectors /etc/claude-code/managed-settings.json'
+check "the connectors of claude.ai are off" ssh lab-1 'jq -e .disableClaudeAiConnectors /etc/claude-code/managed-settings.d/90-policy.json'
 check "the apps of ChatGPT are off" ssh lab-1 'codex features list | grep -E "^apps .*false"'
 check "it reaches the internet" ssh lab-1 'curl -fsS -m 20 -o /dev/null https://example.com'
 network=10.0.2.2 port=$(cat /box/network-port)   # this computer, as the machine sees it
@@ -151,9 +151,12 @@ altrove run 'sleep 300' & running=$!
 for _ in $(seq 100); do [ -n "$(ls -A ~/.local/state/altrove/running 2>/dev/null)" ] && break; sleep 0.1; done
 refuses "nor with a command still open" COMMAND_RUNNING altrove done
 kill $running; wait $running 2>/dev/null || true
+sign_in=/etc/claude-code/managed-settings.d/10-sign-in.json
+ssh lab-1 "jq -R '{env: {CLAUDE_CODE_OAUTH_TOKEN: .}}' <<<not-a-token > $sign_in"
 check "done" altrove done
 cd ~/app
 emptied
+check "Claude is still signed in, and only its user reads the token" ssh lab-1 "bash -lc 'claude auth status' && [ \$(stat -c %a $sign_in) = 600 ]"
 check "the work is here" git cat-file -e feat/one:theirs
 check "the station is empty again" ssh lab-1 '! ls /opt/left 2>/dev/null && ! docker volume inspect left 2>/dev/null'
 started=$SECONDS; check "the next job starts at once" altrove job feat/two --on lab-1; echo "$((SECONDS - started)) s"

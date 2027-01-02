@@ -66,16 +66,25 @@ To shut a computer out, [remove its keys](../node/README.md#keys) from the node.
 When you sign in to Claude Code from T3 Code, the station gets your whole claude.ai login, which also opens the connectors of your account. A [token from `claude setup-token`](https://code.claude.com/docs/en/authentication#generate-a-long-lived-token) cannot reach the connectors. It lasts a year. To use one:
 
 1. On your computer, run `claude setup-token` and copy the token.
-2. In T3 Code, open **Settings > Providers**, choose the station, then Claude. Under **Environment variables**, add `CLAUDE_CODE_OAUTH_TOKEN` with the token as its value, and mark it as sensitive.
-3. If you had already signed in there, remove that login: `ssh dev-1 claude auth logout`.
+2. Run this command, then paste the token and press Enter. Nothing appears while you paste:
 
-The station keeps the token after each job. T3 Code gives it only to the Claude that it starts, so `claude` over SSH is not signed in. To use Claude there too, skip step 2 and add the token to `~/.claude/settings.json` on the station, where it stays in plain text:
+   ```sh
+   ssh -t dev-1 'read -rsp "Token: " token && [ "$token" ] && jq -R "{env: {CLAUDE_CODE_OAUTH_TOKEN: .}}" <<<"$token" > /etc/claude-code/managed-settings.d/10-sign-in.json'
+   ```
 
-```json
-{
-  "env": { "CLAUDE_CODE_OAUTH_TOKEN": "your-token" }
-}
-```
+   If it says that the file does not exist, the station has an image from before this feature. Run `altrove update`: when the new image is ready, a free station takes it by itself, and the others at the end of their job.
+
+3. Check that Claude answers: `ssh dev-1 'claude -p "Say hi"'`.
+4. Remove the other sign-ins of Claude on the station, if there are any:
+   - The login: `ssh dev-1 claude auth logout`.
+   - `CLAUDE_CODE_OAUTH_TOKEN` in T3 Code, under **Settings > Providers**, in the **Environment variables** of Claude on that station.
+   - `CLAUDE_CODE_OAUTH_TOKEN` in `~/.claude/settings.json` on the station.
+
+Claude then uses the token both from T3 Code and over SSH, and the station keeps it after each job. To replace the token, repeat step 2.
+
+The token has a file of its own so that an agent does not print it by mistake with the other settings, and Claude refuses to open that file. This does not stop an agent that looks for the token: a script, or a search in the whole folder, can read it. Codex and Antigravity do not have that rule.
+
+If a token leaks, revoke it in your claude.ai settings, then check that Claude refuses it. Anthropic [does not document how to revoke one](https://github.com/anthropics/claude-code/issues/119211), and making a new token may leave the old one valid.
 
 ## Remove a station
 
